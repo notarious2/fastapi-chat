@@ -10,6 +10,8 @@ class ReceiveMessageSchema(BaseModel):
     user_guid: UUID4 | None = None  # ignored: the sender is always the authenticated user
     chat_guid: UUID4
     content: str = Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)
+    # set by the sending client and echoed back, so it can match the confirmation to its pending message
+    client_message_id: str | None = Field(default=None, max_length=64)
 
 
 class SendMessageSchema(BaseModel):
@@ -20,6 +22,7 @@ class SendMessageSchema(BaseModel):
     content: str
     created_at: datetime
     is_read: bool | None = False
+    client_message_id: str | None = None
 
 
 class MessageReadSchema(BaseModel):

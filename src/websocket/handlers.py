@@ -107,7 +107,7 @@ async def new_message_handler(
         content=message.content,
         created_at=message.created_at,
         is_read=False,
-        is_new=True,
+        client_message_id=message_schema.client_message_id,
     )
     outgoing_message: dict = send_message_schema.model_dump_json()
 

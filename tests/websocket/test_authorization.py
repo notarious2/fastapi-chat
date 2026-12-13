@@ -136,3 +136,16 @@ async def test_new_message_with_invalid_content_is_rejected(
     assert error["message"] == "Could not validate incoming message"
     await asyncio.sleep(0)
     assert await count_messages(db_session, bob_emily_chat) == 0
+
+
+async def test_new_message_echoes_client_message_id(connect_ws, bob_user: User, emily_user: User, bob_emily_chat: Chat):
+    bob_ws = await connect_ws(bob_user)
+    emily_ws = await connect_ws(emily_user)
+
+    await bob_ws.send_json(
+        {"type": "new_message", "chat_guid": str(bob_emily_chat.guid), "content": "hi", "client_message_id": "tmp-1"}
+    )
+
+    for ws in (bob_ws, emily_ws):
+        message = await ws.receive_until(is_new_message)
+        assert message["client_message_id"] == "tmp-1"
