@@ -6,9 +6,10 @@ from src.config import settings
 
 
 class GetUserSchema(BaseModel):
+    """A contact as other users see it: no email address (any user can list all users)."""
+
     guid: UUID4
     username: str
-    email: str
     first_name: str
     last_name: str
     created_at: datetime

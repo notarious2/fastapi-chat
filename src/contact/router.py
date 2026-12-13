@@ -24,7 +24,9 @@ async def get_contacts_view(
     cache: aioredis.Redis = Depends(get_cache),
     cache_enabled: bool = Depends(get_cache_setting),
 ):
-    cache_key = f"{current_user.guid}_all_users"
+    # versioned key: responses cached before emails were removed are not served again;
+    # it still ends with "all_users", which clear_cache_for_all_users matches
+    cache_key = f"v2_{current_user.guid}_all_users"
 
     if cache_enabled:
         # return cached users list if key exists

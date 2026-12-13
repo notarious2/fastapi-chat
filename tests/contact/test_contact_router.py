@@ -31,7 +31,6 @@ async def test_get_contacts_returns_users_list_given_multiple_other_users(
         {
             "guid": mock.ANY,
             "username": "douglas",
-            "email": "douglas@example.com",
             "first_name": "Douglas",
             "last_name": "Walrus",
             "created_at": mock.ANY,
@@ -40,7 +39,6 @@ async def test_get_contacts_returns_users_list_given_multiple_other_users(
         {
             "guid": mock.ANY,
             "username": "emily",
-            "email": "emily@example.com",
             "first_name": "Emily",
             "last_name": "Hazel",
             "created_at": mock.ANY,
