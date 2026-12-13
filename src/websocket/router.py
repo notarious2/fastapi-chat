@@ -17,7 +17,8 @@ from src.websocket.services import (
     check_user_statuses,
     get_user_active_direct_chats,
     mark_user_as_offline,
-    mark_user_as_online,
+    register_user_connection,
+    unregister_user_connection,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,25 +39,25 @@ async def websocket_endpoint(
     await socket_manager.connect_socket(websocket=websocket)
     logger.info("Websocket connection is established")
     ratelimit = WebSocketRateLimiter(times=50, seconds=10, callback=websocket_callback)
+    user_guid = str(current_user.guid)
 
-    # add user's socket connection {user_guid: {ws1, ws2}}
-    await socket_manager.add_user_socket_connection(str(current_user.guid), websocket)
+    # guid/id pairs of the user's chats, to easily get chat_id based on chat_guid later;
+    # handlers and the socket manager keep it up to date for this connection
+    chats: dict[str, int] = await get_user_active_direct_chats(db_session, current_user=current_user) or {}
 
-    # Update the user's status in Redis with a new TTL
-    await mark_user_as_online(cache=cache, current_user=current_user)
-    # get all users direct chats and subscribe to each
-    # guid/id key-value pair to easily get chat_id based on chat_guid later
-    if chats := await get_user_active_direct_chats(db_session, current_user=current_user):
-        # subscribe this websocket instance to all Redis PubSub channels
-        for chat_guid in chats:
-            await socket_manager.add_user_to_chat(chat_guid, websocket)
-    else:
-        chats = dict()
-
-    # task for sending status messages, not dependent on cache_enabled
-    user_status_task = asyncio.create_task(check_user_statuses(cache, socket_manager, current_user, chats))
-
+    user_status_task: asyncio.Task | None = None
+    connection_counted = False
     try:
+        # subscribe this websocket to the user's channel and to all of the user's chats
+        connection_id = await socket_manager.register_connection(websocket, user_guid=user_guid, chats=chats)
+        await register_user_connection(cache, current_user=current_user, connection_id=connection_id)
+        connection_counted = True
+
+        # sends "online"/"inactive" to the user's chats now and then periodically
+        user_status_task = asyncio.create_task(
+            check_user_statuses(cache, socket_manager, current_user, chats, connection_id=connection_id)
+        )
+
         while True:
             try:
                 incoming_message = await websocket.receive_json()
@@ -82,30 +83,40 @@ async def websocket_endpoint(
                     chats=chats,
                     current_user=current_user,
                     cache_enabled=cache_enabled,
+                    connection_id=connection_id,
                 )
 
+            except WebSocketDisconnect:
+                raise
             except (JSONDecodeError, AttributeError) as excinfo:
                 logger.exception(f"Websocket error, detail: {excinfo}")
                 await socket_manager.send_error("Wrong message format", websocket)
-                continue
             except ValueError as excinfo:
                 logger.exception(f"Websocket error, detail: {excinfo}")
                 await socket_manager.send_error("Could not validate incoming message", websocket)
-
             except WebsocketTooManyRequests:
                 logger.exception(f"User: {current_user} sent too many ws requests")
                 await socket_manager.send_error("You have sent too many requests", websocket)
+            except Exception as excinfo:
+                # one failing message (e.g. a database error) must not kill the connection
+                logger.exception(f"Websocket handler error, detail: {excinfo}")
+                await db_session.rollback()
+                await socket_manager.send_error("Could not process the message", websocket)
 
     except WebSocketDisconnect:
-        logging.info("Websocket is disconnected")
-        # unsubscribe user websocket connection from all chats
-        if chats:
-            for chat_guid in chats:
-                await socket_manager.remove_user_from_chat(chat_guid, websocket)
+        logger.info("Websocket is disconnected")
+    except Exception as excinfo:
+        logger.exception(f"Websocket connection failed, detail: {excinfo}")
+    finally:
+        # always runs, whatever ended the connection
+        if user_status_task:
+            user_status_task.cancel()
+        await socket_manager.unregister_connection(websocket, user_guid=user_guid)
+        # other tabs/devices of the user may still be connected (to any worker)
+        if connection_counted and await unregister_user_connection(
+            cache, current_user=current_user, connection_id=connection_id
+        ):
+            for chat_guid in list(chats):
                 await mark_user_as_offline(
                     cache=cache, socket_manager=socket_manager, current_user=current_user, chat_guid=chat_guid
                 )
-            await socket_manager.pubsub_client.disconnect()
-
-        user_status_task.cancel()
-        await socket_manager.remove_user_guid_to_websocket(user_guid=str(current_user.guid), websocket=websocket)

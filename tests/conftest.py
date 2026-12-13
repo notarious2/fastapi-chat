@@ -3,8 +3,10 @@ from datetime import datetime
 from typing import AsyncGenerator
 
 import pytest
+import redis.asyncio as aioredis
 from asgi_lifespan import LifespanManager
 from fastapi.testclient import TestClient
+from fastapi_limiter import FastAPILimiter
 from httpx import AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
@@ -12,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.authentication.utils import create_access_token
 from src.config import settings
-from src.database import get_async_session, metadata
+from src.database import get_async_session, metadata, redis_pool
 from src.main import app
 from src.models import Chat, ChatType, Message, ReadStatus, User
 from src.utils import get_hashed_password
@@ -74,6 +76,10 @@ async def async_client() -> AsyncGenerator[AsyncClient, None]:
     # For this, you need to use LifespanManager.
     # https://stackoverflow.com/questions/65051581/how-to-trigger-lifespan-startup-and-shutdown-while-testing-fastapi-app
     async with LifespanManager(app):
+        # rate limits (e.g. 10 logins per minute) must not carry over between tests or test runs
+        redis = aioredis.Redis(connection_pool=redis_pool)
+        async for key in redis.scan_iter(match=f"{FastAPILimiter.prefix}:*"):
+            await redis.delete(key)
         async with AsyncClient(app=app, base_url="http://test") as async_client:
             yield async_client
 

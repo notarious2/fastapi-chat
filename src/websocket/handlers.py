@@ -1,10 +1,8 @@
-import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
 from fastapi import WebSocket
-from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.managers.websocket_manager import WebSocketManager
@@ -19,6 +17,7 @@ from src.websocket.schemas import (
     UserTypingSchema,
 )
 from src.websocket.services import (
+    count_chat_messages,
     count_unread_messages,
     get_message_by_guid,
     get_user_chat_id_by_guid,
@@ -51,7 +50,6 @@ async def new_message_handler(
     message_schema = ReceiveMessageSchema(**incoming_message)
     chat_guid: str = str(message_schema.chat_guid)
 
-    notify_friend_about_new_chat: bool = False
     # newly created chat: only chats the current user participates in can be joined
     if not chats or chat_guid not in chats:
         chat_id: int | None = await get_user_chat_id_by_guid(db_session, chat_guid=chat_guid, user=current_user)
@@ -59,8 +57,6 @@ async def new_message_handler(
             # this action modifies chats variable in websocket view
             chats[chat_guid] = chat_id
             await socket_manager.add_user_to_chat(chat_guid, websocket)
-            # must notify friend that new chat has been created
-            notify_friend_about_new_chat = True
 
         else:
             await socket_manager.send_error("Chat has not been added", websocket)
@@ -79,8 +75,11 @@ async def new_message_handler(
 
         # Update the updated_at field of the chat
         chat: Chat = await db_session.get(Chat, chat_id)
-        chat.updated_at = datetime.now()
+        chat.updated_at = datetime.now(timezone.utc)
         db_session.add(chat)
+
+        # the first message of a chat makes the chat visible to both participants
+        is_first_message: bool = await count_chat_messages(db_session, chat_id=chat_id, limit=2) == 1
 
         await db_session.commit()
         await db_session.refresh(message, attribute_names=["user", "chat"])  # ?
@@ -114,8 +113,10 @@ async def new_message_handler(
 
     await socket_manager.broadcast_to_chat(chat_guid, outgoing_message)
 
-    if notify_friend_about_new_chat:
-        logger.info("Notifying friend about newly created chat")
+    if is_first_message:
+        # published after the message: connections that join the chat through this notice never receive
+        # the first message as a separate "new" event (the notice itself counts it), so it is counted once
+        logger.info("Notifying participants about newly created chat")
         await send_new_chat_created_ws_message(socket_manager=socket_manager, current_user=current_user, chat=chat)
 
 
@@ -244,11 +245,13 @@ async def chat_deleted_handler(
     incoming_message: dict,
     chats: dict,
     current_user: User,
+    connection_id: str | None = None,
     **kwargs,
 ):
     """
-    `chat_deleted` - sends ws notification to all active websocket connections to display
-    a message that the chat has been deleted/actual deletion happens via HTTP request
+    `chat_deleted` - notifies all other websocket connections of the chat (on every worker) to display
+    a message that the chat has been deleted; the actual deletion happens via HTTP request.
+    Every connection, including this one, stops listening to the chat.
     """
 
     notify_chat_removed_schema = NotifyChatRemovedSchema(**incoming_message)
@@ -259,25 +262,12 @@ async def chat_deleted_handler(
         )
         return
 
-    # get all websocket connections that belong to this chat (except for ws that sent this messsage)
-    # and send notification that chat has been removed
-
-    target_websockets: set[WebSocket] = socket_manager.chats.get(chat_guid)
-
     outgoing_message = {
         "type": "chat_deleted",
         "user_guid": str(current_user.guid),
         "user_name": current_user.first_name,
         "chat_guid": chat_guid,
+        # the connection that deleted the chat is not notified
+        "sender_connection_id": connection_id,
     }
-
-    if target_websockets:
-        # Send the notification message to the target user concurrently
-        # used to notify frontend
-        await asyncio.gather(
-            *[
-                socket.send_json(jsonable_encoder(outgoing_message))
-                for socket in target_websockets
-                if socket != websocket
-            ]
-        )
+    await socket_manager.broadcast_to_chat(chat_guid, outgoing_message)

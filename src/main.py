@@ -15,6 +15,7 @@ from src.config import LOGGING_CONFIG, settings
 from src.database import engine, redis_pool
 from src.dependencies import get_allowed_origins
 from src.routers import routers
+from src.websocket.handlers import socket_manager
 
 # from sentry_sdk.integrations.asyncpg import AsyncPGIntegration
 
@@ -72,6 +73,7 @@ async def startup():
 # Error displayed on shutdown (will be fixed in later versions): https://github.com/python/cpython/issues/109538
 @app.on_event("shutdown")
 async def shutdown_event():
+    await socket_manager.shutdown()
     logger.info("Application is closed")
 
 

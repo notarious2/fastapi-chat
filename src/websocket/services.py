@@ -1,11 +1,10 @@
 import asyncio
 import logging
+import time
 from typing import Dict
 from uuid import UUID
 
 import redis.asyncio as aioredis
-from fastapi import WebSocket
-from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,40 +18,75 @@ from src.websocket.schemas import NewChatCreated
 logger = logging.getLogger(__name__)
 
 
-async def check_user_statuses(cache: aioredis.Redis, socket_manager: WebSocketManager, current_user: User, chats: dict):
+USER_CONNECTIONS_KEY_TTL_SECONDS = 60 * 60 * 24
+# a connection that has not refreshed its heartbeat for this long belongs to a dead worker
+STALE_CONNECTION_SECONDS = 3 * settings.SECONDS_TO_SEND_USER_STATUS
+
+
+def get_user_connections_key(user: User) -> str:
+    return f"user:{user.guid}:connections"
+
+
+async def touch_user_connection(cache: aioredis.Redis, *, current_user: User, connection_id: str) -> None:
+    """Records (or refreshes) the connection's heartbeat in the user's set of open websockets."""
+    key = get_user_connections_key(current_user)
+    await cache.zadd(key, {connection_id: time.time()})
+    await cache.expire(key, USER_CONNECTIONS_KEY_TTL_SECONDS)
+
+
+async def register_user_connection(cache: aioredis.Redis, *, current_user: User, connection_id: str) -> None:
+    """Tracks the user's open websockets across all workers and marks the user as online."""
+    await touch_user_connection(cache, current_user=current_user, connection_id=connection_id)
+    await mark_user_as_online(cache=cache, current_user=current_user)
+
+
+async def unregister_user_connection(cache: aioredis.Redis, *, current_user: User, connection_id: str) -> bool:
+    """
+    Returns True if the user has no open websockets left (the user went offline).
+    Connections of workers that died without unregistering are ignored once their heartbeat is stale.
+    """
+    key = get_user_connections_key(current_user)
+    await cache.zrem(key, connection_id)
+    await cache.zremrangebyscore(key, "-inf", time.time() - STALE_CONNECTION_SECONDS)
+    if await cache.zcard(key) == 0:
+        await cache.delete(key)
+        return True
+    return False
+
+
+async def check_user_statuses(
+    cache: aioredis.Redis,
+    socket_manager: WebSocketManager,
+    current_user: User,
+    chats: dict,
+    connection_id: str | None = None,
+):
+    """
+    Periodically tells the user's chats whether the user is "online" (active recently) or "inactive",
+    and refreshes the connection's heartbeat. `chats` is the connection's live chat mapping,
+    so chats added later are included as well.
+    """
     while True:
-        is_online = await cache.exists(f"user:{current_user.id}:status")
-        # make sure to translate to all chats that the user is in
-        if not chats:
-            return
-        user_chat_guids = set(chats.keys()) & {str(chat.guid) for chat in current_user.chats}
-
-        if is_online:
-            for chat_guid in user_chat_guids:
-                # Update the user's status as "online" on the frontend
+        try:
+            if connection_id:
+                await touch_user_connection(cache, current_user=current_user, connection_id=connection_id)
+            is_online = await cache.exists(f"user:{current_user.id}:status")
+            status = "online" if is_online else "inactive"
+            for chat_guid in list(chats):
                 await socket_manager.broadcast_to_chat(
                     chat_guid,
                     {
                         "type": "status",
                         "username": current_user.username,
                         "user_guid": str(current_user.guid),
-                        "status": "online",
+                        "status": status,
                     },
                 )
-
-        else:
-            for chat_guid in user_chat_guids:
-                # Update the user's status as "inactive" on the frontend
-                await socket_manager.broadcast_to_chat(
-                    chat_guid,
-                    {
-                        "type": "status",
-                        "username": current_user.username,
-                        "user_guid": str(current_user.guid),
-                        "status": "inactive",
-                    },
-                )
-        await asyncio.sleep(settings.SECONDS_TO_SEND_USER_STATUS)  # Sleep for 60 seconds before the next check
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception(f"Could not send user status, detail: {exc}")
+        await asyncio.sleep(settings.SECONDS_TO_SEND_USER_STATUS)
 
 
 async def mark_user_as_offline(
@@ -119,6 +153,15 @@ async def mark_last_read_message(
             f"last_read_message_id: {last_read_message_id}"
         )
     return new_last_read_message_id
+
+
+async def count_chat_messages(db_session: AsyncSession, *, chat_id: int, limit: int | None = None) -> int:
+    """Counts the chat's messages, stopping at `limit` if given."""
+    query = select(Message.id).where(Message.chat_id == chat_id)
+    if limit is not None:
+        query = query.limit(limit)
+    result = await db_session.execute(select(func.count()).select_from(query.subquery()))
+    return result.scalar_one()
 
 
 async def count_unread_messages(db_session: AsyncSession, *, user_id: int, chat_id: int) -> int:
@@ -193,45 +236,31 @@ async def get_user_chat_id_by_guid(db_session: AsyncSession, *, chat_guid: str |
 
 async def send_new_chat_created_ws_message(socket_manager: WebSocketManager, current_user: User, chat: Chat):
     """
-    Send a new chat created message to friend's websocket connections in the chat.
-    This allows to update chats while user is still connected without refreshing the page
-    via get_chats view
+    Tells both participants' websockets (all tabs, on every worker) about a new chat, so it appears without a
+    page refresh. Every receiving connection is subscribed to the chat on the server side.
+    `chat.users` must be loaded.
     """
-    # current user becomes a friend for a user that receives this message
-    friend: dict = {
-        "guid": current_user.guid,
-        "first_name": current_user.first_name,
-        "last_name": current_user.last_name,
-        "username": current_user.username,
-        "user_image": current_user.user_image,
-    }
+    for user in chat.users:
+        friend: User | None = next((other for other in chat.users if other.id != user.id), None)
+        if friend is None:
+            logger.error("Friend not found", extra={"type": "new_chat_created", "chat_guid": str(chat.guid)})
+            continue
 
-    # get friend guid
-    friend_guid: UUID | None = next((user.guid for user in chat.users if not user == current_user), None)
-
-    if friend_guid is None:
-        logger.error("Friend guid not found", extra={"type": "new_chat_created", "friend_guid": friend_guid})
-        return
-
-    payload = NewChatCreated(
-        chat_id=chat.id,
-        chat_guid=chat.guid,
-        created_at=chat.created_at,
-        updated_at=chat.updated_at,
-        friend=friend,
-        has_new_messages=True,
-        new_messages_count=1,
-    )
-
-    target_websockets: set[WebSocket] = socket_manager.user_guid_to_websocket.get(str(friend_guid))
-
-    # send new chat data to each target websocket
-    if target_websockets:
-        # Send the notification message to the target user concurrently
-        # used to notify frontend
-        await asyncio.gather(*[socket.send_json(jsonable_encoder(payload)) for socket in target_websockets])
-        return
-
-    logger.debug(
-        "User has no active websocket connections", extra={"type": "new_chat_created", "friend_guid": friend_guid}
-    )
+        is_recipient = user.id != current_user.id
+        payload = NewChatCreated(
+            chat_id=chat.id,
+            chat_guid=chat.guid,
+            created_at=chat.created_at,
+            updated_at=chat.updated_at,
+            friend={
+                "guid": friend.guid,
+                "first_name": friend.first_name,
+                "last_name": friend.last_name,
+                "username": friend.username,
+                "user_image": friend.user_image,
+            },
+            # the first message is unread for the recipient only
+            has_new_messages=is_recipient,
+            new_messages_count=1 if is_recipient else 0,
+        )
+        await socket_manager.send_to_user(str(user.guid), payload.model_dump())
