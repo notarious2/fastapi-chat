@@ -2,12 +2,13 @@ import logging
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from redis.exceptions import RedisError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from src.database import get_async_session, get_session_maker
-from src.dependencies import get_cache
+from src.dependencies import get_cache, get_cache_setting
 from src.models import User
 from src.rate_limit import RateLimiter
 from src.registration.schemas import UserRegisterSchema
@@ -43,6 +44,7 @@ async def register_user(
     session_maker: sessionmaker = Depends(get_session_maker),
     cache: aioredis.Redis = Depends(get_cache),
     user_schema: UserRegisterSchema = Depends(UserRegisterSchema),
+    cache_enabled: bool = Depends(get_cache_setting),
 ):
     # validate the image before anything is created (size, real format, dimensions)
     profile_image: ProfileImage | None = None
@@ -72,9 +74,12 @@ async def register_user(
     # background_task is executed after the response is sent to the client.
     # this allows to save an image without affecting the user experience.
     if profile_image:
-        image_saver = ImageSaver(session_maker, user=user)
+        image_saver = ImageSaver(session_maker, user=user, cache=cache if cache_enabled else None)
         background_tasks.add_task(image_saver.save_user_image, user, profile_image)
 
-    # clear cache for all users
-    await clear_cache_for_all_users(cache)
+    if cache_enabled:
+        try:
+            await clear_cache_for_all_users(cache)
+        except RedisError:
+            logger.exception("Could not invalidate the contact cache after registration")
     return "User has been successfully created"

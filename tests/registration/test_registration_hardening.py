@@ -114,7 +114,8 @@ async def test_saved_image_name_contains_no_user_input(
 
     from tests.conftest import async_session_maker
 
-    image_url = await ImageSaver(async_session_maker, user=bob_user).save_user_image(
+    cache = mocker.AsyncMock()
+    image_url = await ImageSaver(async_session_maker, user=bob_user, cache=cache).save_user_image(
         bob_user, ProfileImage(data=image_bytes("PNG"), format="PNG")
     )
 
@@ -124,3 +125,4 @@ async def test_saved_image_name_contains_no_user_input(
     # stored with the background task's own session
     await db_session.refresh(bob_user)
     assert bob_user.user_image == image_url
+    cache.incr.assert_awaited_once_with("cache-version:all_users")

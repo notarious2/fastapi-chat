@@ -3,8 +3,10 @@ import os
 from dataclasses import dataclass
 from io import BytesIO
 
+import redis.asyncio as aioredis
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, UnidentifiedImageError
+from redis.exceptions import RedisError
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
@@ -13,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from src.config import settings
 from src.models import User
 from src.registration.schemas import UserRegisterSchema
-from src.utils import get_hashed_password
+from src.utils import clear_cache_for_all_users, get_hashed_password
 
 logger = logging.getLogger(__name__)
 
@@ -114,15 +116,21 @@ class ImageSaver:
     request's session is already closed by then (FastAPI ends dependencies with yield before background tasks).
     """
 
-    def __init__(self, session_maker: sessionmaker, *, user: User):
+    def __init__(self, session_maker: sessionmaker, *, user: User, cache: aioredis.Redis | None = None):
         self.session_maker: sessionmaker = session_maker
         self.user: User = user
+        self.cache = cache
 
     async def _store_image_url(self, user: User, image_url: str) -> None:
         async with self.session_maker() as db_session:
             await db_session.execute(update(User).where(User.id == user.id).values(user_image=image_url))
             await db_session.commit()
         user.user_image = image_url
+        if self.cache is not None:
+            try:
+                await clear_cache_for_all_users(self.cache)
+            except RedisError:
+                logger.exception("Could not invalidate the contact cache after saving an avatar")
 
     async def save_user_image(self, user: User, image: ProfileImage) -> str | None:
         # the file name never contains user input: the user's guid and the extension of the detected format

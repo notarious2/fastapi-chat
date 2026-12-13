@@ -25,9 +25,8 @@ async def get_contacts_view(
     cache: aioredis.Redis = Depends(get_cache),
     cache_enabled: bool = Depends(get_cache_setting),
 ):
-    cache_key = await get_all_users_cache_key(cache, user_guid=current_user.guid)
-
     if cache_enabled:
+        cache_key = await get_all_users_cache_key(cache, user_guid=current_user.guid)
         # return cached users list if key exists
         if cached_all_users := await cache.get(cache_key):
             logging.info("Cache: Users")

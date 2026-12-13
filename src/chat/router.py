@@ -111,11 +111,9 @@ async def get_user_messages_in_chat(
     # enough messages to reach the earliest unread one, but never more than one page allows
     size: int = min(max(size, unread_messages_count), MAX_MESSAGES_PAGE_SIZE)
 
-    # the response depends on the requesting user (read status), so the cache key is per user
-    cache_key: str = await get_messages_cache_key(cache, chat_guid=chat_guid, user_guid=current_user.guid, size=size)
-
     if cache_enabled:
-        # return cached chat messages if key exists
+        # The response includes per-user read status.
+        cache_key = await get_messages_cache_key(cache, chat_guid=chat_guid, user_guid=current_user.guid, size=size)
         if cached_chat_messages := await cache.get(cache_key):
             logger.info("Cache: Messages")
             return json.loads(cached_chat_messages)
@@ -145,11 +143,11 @@ async def get_user_chats_view(
     cache: aioredis.Redis = Depends(get_cache),
     cache_enabled: bool = Depends(get_cache_setting),
 ):
-    # return cached direct chats if key exists
-    cache_key = get_direct_chats_cache_key(current_user.guid)
-    if cached_direct_chats := await cache.get(cache_key):
-        logger.info("Cache: Chats")
-        return json.loads(cached_direct_chats)
+    if cache_enabled:
+        cache_key = get_direct_chats_cache_key(current_user.guid)
+        if cached_direct_chats := await cache.get(cache_key):
+            logger.info("Cache: Chats")
+            return json.loads(cached_direct_chats)
 
     chats: list[Chat] = await get_user_direct_chats(db_session, current_user=current_user)
 
