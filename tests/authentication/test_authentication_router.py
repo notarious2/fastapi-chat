@@ -125,3 +125,25 @@ async def test_login_records_last_login(db_session: AsyncSession, async_client: 
 
     await db_session.refresh(bob_user)
     assert bob_user.last_login is not None
+
+
+async def test_deleted_user_cannot_log_in(db_session: AsyncSession, async_client: AsyncClient, bob_user: User):
+    bob_user.is_deleted = True
+    await db_session.commit()
+
+    response = await async_client.post("/login/", data={"username": bob_user.username, "password": "password"})
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "access_token" not in response.cookies
+
+
+async def test_unknown_user_login_checks_a_password_too(async_client: AsyncClient, mocker):
+    """Skipping the (slow) password check for unknown users made them answer faster: account enumeration."""
+    from src.authentication import services
+
+    verify = mocker.spy(services, "verify_password")
+
+    response = await async_client.post("/login/", data={"username": "nobody_here", "password": "whatever"})
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert verify.call_count == 1

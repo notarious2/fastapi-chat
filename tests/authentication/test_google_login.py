@@ -206,3 +206,17 @@ async def test_tokens_issued_before_session_versions_still_work(async_client: As
     response = await async_client.get("/chats/direct/", cookies={"access_token": legacy_token})
 
     assert response.status_code == status.HTTP_200_OK
+
+
+async def test_google_sign_in_refuses_a_deleted_account(
+    db_session: AsyncSession, async_client: AsyncClient, google, bob_user: User
+):
+    bob_user.is_deleted = True
+    await db_session.commit()
+    google(*google_profile(token__email=bob_user.email, user__email=bob_user.email))
+
+    response = await async_client.post(URL, json={"access_token": "token"})
+
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json() == {"detail": "User is not active"}
+    assert await count_users(db_session) == 1

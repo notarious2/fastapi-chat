@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import logging
 import secrets
 
@@ -22,14 +23,20 @@ async def authenticate_user(db_session: AsyncSession, login_identifier: str, pas
 
     user: User | None = await get_user_by_login_identifier(db_session, login_identifier=login_identifier)
 
-    if not user:
-        return None
-
-    # if user is found check password
-    if not verify_password(plain_password=password, hashed_password=user.password):
+    # the password is always checked (against a dummy hash for unknown users), so the response time does not
+    # reveal whether an account exists
+    password_matches = verify_password(
+        plain_password=password, hashed_password=user.password if user else _dummy_password_hash()
+    )
+    if not user or not password_matches or user.is_deleted:
         return None
 
     return user
+
+
+@functools.cache
+def _dummy_password_hash() -> str:
+    return get_hashed_password(secrets.token_urlsafe(16))
 
 
 async def get_user_by_login_identifier(db_session: AsyncSession, *, login_identifier: str) -> User | None:

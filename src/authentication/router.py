@@ -83,6 +83,11 @@ async def login_with_google(
     if not email:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email was not provided")
 
+    # a deleted account keeps its email: never sign it in, and never try to create a second account for it
+    existing_user: User | None = await get_user_by_login_identifier(db_session, login_identifier=email)
+    if existing_user and existing_user.is_deleted:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User is not active")
+
     if not (user := await get_user_by_email(db_session, email=email)):
         user: User = await create_user_from_google_credentials(db_session, **user_info)
 
