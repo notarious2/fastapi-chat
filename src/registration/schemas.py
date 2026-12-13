@@ -1,12 +1,15 @@
 from fastapi import File, Form, UploadFile
 from pydantic import EmailStr
 
+USERNAME_PATTERN = r"^[A-Za-z0-9_.-]+$"
+
 
 class UserRegisterSchema:
     def __init__(
         self,
         email: EmailStr = Form(...),
-        username: str = Form(max_length=150),
+        # no "@": an identifier with "@" is looked up as an email at login
+        username: str = Form(min_length=2, max_length=150, pattern=USERNAME_PATTERN),
         password: str = Form(min_length=6, max_length=128),
         first_name: str = Form(max_length=150),
         last_name: str = Form(max_length=150),

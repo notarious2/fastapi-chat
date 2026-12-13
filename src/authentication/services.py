@@ -4,7 +4,7 @@ import string
 
 from fastapi import status
 from httpx import AsyncClient, Response
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models import User
@@ -29,9 +29,14 @@ async def authenticate_user(db_session: AsyncSession, login_identifier: str, pas
 
 
 async def get_user_by_login_identifier(db_session: AsyncSession, *, login_identifier: str) -> User | None:
-    query = select(User).where(or_(User.email == login_identifier, User.username == login_identifier))
+    """
+    An identifier containing "@" is an email, anything else a username. Matching both columns at once let a
+    username equal to another user's email match two users, which broke every request of that user.
+    """
+    column = User.email if "@" in login_identifier else User.username
+    query = select(User).where(column == login_identifier)
     result = await db_session.execute(query)
-    user: User | None = result.scalar_one_or_none()
+    user: User | None = result.scalars().first()
 
     return user
 

@@ -1,3 +1,4 @@
+import pytest
 from fastapi import status
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -83,3 +84,22 @@ async def test_register_fails_given_user_with_provided_username_already_exists(
 
     assert response.status_code == status.HTTP_409_CONFLICT
     assert response.json() == {"detail": "User with provided credentials already exists"}
+
+
+@pytest.mark.parametrize("username", ["victim@example.com", "a", "with space", "semi;colon"])
+async def test_register_fails_given_invalid_username(
+    db_session: AsyncSession, async_client: AsyncClient, username: str
+):
+    payload = {
+        "email": "new@example.com",
+        "username": username,
+        "password": "test_password",
+        "first_name": "John",
+        "last_name": "Doe",
+    }
+
+    response = await async_client.post("/register/", data=payload)
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    result = await db_session.execute(select(User).where(User.email == "new@example.com"))
+    assert result.scalar_one_or_none() is None

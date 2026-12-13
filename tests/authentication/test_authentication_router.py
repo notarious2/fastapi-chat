@@ -2,8 +2,11 @@ from unittest import mock
 
 from fastapi import status
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.authentication.utils import create_access_token
 from src.models import User
+from src.utils import get_hashed_password
 
 
 async def test_user_login_succeeds_given_valid_credentials(async_client: AsyncClient, bob_user: User):
@@ -87,3 +90,27 @@ async def test_user_login_fails_given_invalid_password(async_client: AsyncClient
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.json() == {"detail": "Incorrect email/username or password"}
+
+
+async def test_username_equal_to_another_users_email_does_not_lock_that_user_out(
+    db_session: AsyncSession, async_client: AsyncClient, bob_user: User
+):
+    # an account whose username is bob's email (possible before usernames were validated)
+    db_session.add(User(username=bob_user.email, email="mallory@example.com", password=get_hashed_password("password")))
+    await db_session.commit()
+
+    # bob can still log in with his email and use the app with the token he gets
+    response = await async_client.post("/login/", data={"username": bob_user.email, "password": "password"})
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["user_guid"] == str(bob_user.guid)
+
+    async_client.cookies.update({"access_token": create_access_token(subject=bob_user.email)})
+    response = await async_client.get("/chats/direct/")
+    assert response.status_code == status.HTTP_200_OK
+
+
+async def test_user_login_succeeds_given_username(async_client: AsyncClient, bob_user: User):
+    response = await async_client.post("/login/", data={"username": bob_user.username, "password": "password"})
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["user_guid"] == str(bob_user.guid)
