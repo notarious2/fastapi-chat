@@ -54,6 +54,16 @@ async def wait_until_subscribed(redis, channel: str, subscribers: int = 1, timeo
     raise asyncio.TimeoutError(f"channel {channel} has fewer than {subscribers} subscribers")
 
 
+async def wait_until_unsubscribed(redis, channel: str, timeout: float = 3) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        [(_, count)] = await redis.pubsub_numsub(channel)
+        if count == 0:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"channel {channel} still has subscribers")
+
+
 @pytest.fixture
 async def other_worker():
     """A second socket manager on the same Redis, like another gunicorn worker."""
@@ -258,3 +268,33 @@ async def test_idle_websockets_do_not_hold_database_connections(
     await sockets[0].receive_until(lambda message: message.get("message") == "Type: __ready__ was not found")
 
     assert engine_test.pool.checkedout() == checked_out_before
+
+
+async def test_disconnect_leaves_no_subscriptions_or_connections_behind(
+    connect_ws,
+    websocket_redis,
+    bob_user: User,
+    emily_user: User,
+    bob_emily_chat: Chat,
+    bob_doug_chat: Chat,
+):
+    sockets = [await connect_ws(user) for user in (bob_user, bob_user, emily_user)]
+    await send_message(sockets[0], bob_emily_chat, "hello")
+    await sockets[2].receive_until(of_type("new"))
+
+    for ws in sockets:
+        await ws.close()
+
+    assert socket_manager.chats == {}
+    assert socket_manager.user_guid_to_websocket == {}
+    assert socket_manager.connection_chats == {}
+    assert socket_manager.connection_ids == {}
+    for channel in (
+        str(bob_emily_chat.guid),
+        str(bob_doug_chat.guid),
+        f"user:{bob_user.guid}",
+        f"user:{emily_user.guid}",
+    ):
+        await wait_until_unsubscribed(websocket_redis, channel)
+    for user in (bob_user, emily_user):
+        assert not await websocket_redis.exists(f"user:{user.guid}:connections")
