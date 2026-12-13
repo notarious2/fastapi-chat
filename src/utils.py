@@ -8,12 +8,21 @@ from src.models import User
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+# bcrypt only uses the first 72 bytes of a password. bcrypt < 5 dropped the rest silently, bcrypt 5 raises instead;
+# truncating here keeps every existing hash valid and long passwords working exactly as before.
+BCRYPT_MAX_PASSWORD_BYTES = 72
+
+
+def _bcrypt_secret(password: str) -> bytes:
+    return password.encode("utf-8")[:BCRYPT_MAX_PASSWORD_BYTES]
+
+
 def get_hashed_password(password: str) -> str:
-    return password_context.hash(password)
+    return password_context.hash(_bcrypt_secret(password))
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return password_context.verify(plain_password, hashed_password)
+    return password_context.verify(_bcrypt_secret(plain_password), hashed_password)
 
 
 # Cached responses are invalidated without scanning Redis (SCAN walks the whole keyspace, on every message):
