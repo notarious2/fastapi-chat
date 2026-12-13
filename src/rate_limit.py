@@ -8,6 +8,7 @@ import math
 import redis.asyncio as aioredis
 from fastapi import HTTPException, Request, WebSocket, status
 
+from src.config import settings
 from src.database import redis_pool
 from src.websocket.exceptions import WebsocketTooManyRequests
 
@@ -15,9 +16,17 @@ KEY_PREFIX = "rate-limit"
 
 
 def client_address(connection: Request | WebSocket) -> str:
-    forwarded_for = connection.headers.get("x-forwarded-for")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
+    """
+    The address the request really came from. Every proxy in front of the app appends the address it received the
+    request from to X-Forwarded-For, so only the last TRUSTED_PROXY_COUNT entries can be trusted: anything before
+    them was sent by the client and can be anything (taking the first entry let clients pick a fresh address for
+    every request and bypass rate limits).
+    """
+    proxies = settings.TRUSTED_PROXY_COUNT
+    header = connection.headers.get("x-forwarded-for", "")
+    forwarded_for = [entry.strip() for entry in header.split(",") if entry.strip()]
+    if proxies and len(forwarded_for) >= proxies:
+        return forwarded_for[-proxies]
     return connection.client.host if connection.client else "unknown"
 
 

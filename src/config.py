@@ -68,6 +68,10 @@ class GlobalSettings(BaseSettings):
     # how often an open websocket checks that its login session has not ended (e.g. logout)
     SECONDS_TO_CHECK_SESSION: int = 30
 
+    # proxies in front of the app that append the client address to X-Forwarded-For (Heroku's router: 1);
+    # 0 means the app is reached directly and the header is ignored
+    TRUSTED_PROXY_COUNT: int = 0
+
     # static files
     STATIC_HOST: str = "http://localhost:8001"
 
@@ -77,6 +81,8 @@ class GlobalSettings(BaseSettings):
 
 
 class TestSettings(GlobalSettings):
+    # test clients identify themselves with X-Forwarded-For (one entry each)
+    TRUSTED_PROXY_COUNT: int = 1
     # unique per test process: parallel (xdist) workers must never share a schema, since each drops its own
     DB_SCHEMA: str = f"test_{uuid4().hex[:16]}"
 
@@ -97,6 +103,9 @@ class ProductionSettings(GlobalSettings):
     ADMIN_SECRET_KEY: str
 
     LOG_LEVEL: int = logging.INFO
+
+    # Heroku's router
+    TRUSTED_PROXY_COUNT: int = 1
 
     @model_validator(mode="after")
     def reject_insecure_secrets(self) -> "ProductionSettings":

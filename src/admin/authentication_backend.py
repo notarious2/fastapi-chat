@@ -16,13 +16,7 @@ from src.admin.services import (
 )
 from src.config import settings
 from src.database import async_session_maker, redis_pool
-
-
-def client_address(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+from src.rate_limit import client_address
 
 
 class AdminAuth(AuthenticationBackend):
