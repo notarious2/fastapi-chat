@@ -6,7 +6,7 @@ import pytest
 from asgi_lifespan import LifespanManager
 from fastapi.testclient import TestClient
 from httpx import AsyncClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -197,6 +197,21 @@ async def bob_emily_chat_messages_history(
     return bob_emily_chat.messages
 
 
+async def set_read_status(db_session: AsyncSession, *, user: User, last_read_message: Message) -> ReadStatus:
+    """Moves the user's existing read pointer (one per user per chat) to `last_read_message`."""
+    result = await db_session.execute(
+        select(ReadStatus).where(ReadStatus.user_id == user.id, ReadStatus.chat_id == last_read_message.chat_id)
+    )
+    read_status: ReadStatus | None = result.scalar_one_or_none()
+    if read_status is None:
+        read_status = ReadStatus(user_id=user.id, chat_id=last_read_message.chat_id)
+        db_session.add(read_status)
+    read_status.last_read_message_id = last_read_message.id
+    await db_session.commit()
+
+    return read_status
+
+
 @pytest.fixture
 async def bob_read_status(
     db_session: AsyncSession,
@@ -204,16 +219,7 @@ async def bob_read_status(
     bob_emily_chat_messages_history: list[Message],
 ) -> ReadStatus:
     # bob read 10 messages
-    last_read_message = bob_emily_chat_messages_history[9]
-    read_status = ReadStatus(
-        user_id=bob_user.id,
-        chat_id=last_read_message.chat.id,
-        last_read_message_id=last_read_message.id,
-    )
-    db_session.add(read_status)
-    await db_session.commit()
-
-    return read_status
+    return await set_read_status(db_session, user=bob_user, last_read_message=bob_emily_chat_messages_history[9])
 
 
 @pytest.fixture
@@ -223,13 +229,4 @@ async def emily_read_status(
     bob_emily_chat_messages_history: list[Message],
 ) -> ReadStatus:
     # emily read 15 messages
-    last_read_message = bob_emily_chat_messages_history[14]
-    read_status = ReadStatus(
-        user_id=emily_user.id,
-        chat_id=last_read_message.chat.id,
-        last_read_message_id=last_read_message.id,
-    )
-    db_session.add(read_status)
-    await db_session.commit()
-
-    return read_status
+    return await set_read_status(db_session, user=emily_user, last_read_message=bob_emily_chat_messages_history[14])

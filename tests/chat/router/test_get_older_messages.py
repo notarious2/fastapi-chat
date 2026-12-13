@@ -1,10 +1,13 @@
 from unittest import mock
 from uuid import uuid4
 
+import pytest
 from fastapi import status
 from httpx import AsyncClient
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.models import Chat, Message
+from src.models import Chat, Message, ReadStatus, User
 
 
 async def test_get_older_messages_succeeds_given_older_messages_exist(
@@ -67,3 +70,24 @@ async def test_get_older_messages_fails_given_no_message_with_provided_guid(
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
     assert response.json() == {"detail": "Message with provided guid is not found"}
+
+
+@pytest.mark.integration
+async def test_get_older_messages_succeeds_given_participant_without_read_status(
+    authenticated_bob_client: AsyncClient,
+    db_session: AsyncSession,
+    emily_user: User,
+    bob_emily_chat: Chat,
+    bob_emily_chat_messages_history: list[Message],
+):
+    # a chat whose read status row is missing for one participant used to raise UnboundLocalError (500)
+    await db_session.execute(
+        delete(ReadStatus).where(ReadStatus.user_id == emily_user.id, ReadStatus.chat_id == bob_emily_chat.id)
+    )
+    await db_session.commit()
+    url = f"/chat/{bob_emily_chat.guid}/messages/old/{bob_emily_chat_messages_history[-1].guid}/"
+
+    response = await authenticated_bob_client.get(url)
+
+    assert response.status_code == status.HTTP_200_OK
+    assert len(response.json()["messages"]) == 10

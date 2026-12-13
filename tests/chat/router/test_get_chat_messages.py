@@ -114,3 +114,26 @@ async def test_get_messages_fails_for_non_participant_even_when_messages_are_cac
 
     assert response.status_code == status.HTTP_409_CONFLICT
     assert response.json() == {"detail": "You don't have access to this chat"}
+
+
+@pytest.mark.integration
+async def test_get_messages_returns_requesting_users_own_last_read_message(
+    async_client: AsyncClient,
+    bob_user: User,
+    emily_user: User,
+    bob_emily_chat: Chat,
+    bob_emily_chat_messages_history: list,
+    bob_read_status: ReadStatus,
+    emily_read_status: ReadStatus,
+):
+    url: str = f"/chat/{bob_emily_chat.guid}/messages/"
+
+    for user, last_read_message in (
+        (bob_user, bob_emily_chat_messages_history[9]),
+        (emily_user, bob_emily_chat_messages_history[14]),
+    ):
+        async_client.cookies.update({"access_token": create_access_token(subject=user.email)})
+        response: Response = await async_client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["last_read_message"]["guid"] == str(last_read_message.guid)

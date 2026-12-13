@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any, List
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, String, Table
+from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, String, Table, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -127,6 +127,8 @@ class ReadStatus(RemoveBaseFieldsMixin, BaseModel):
         return f"User: {self.user_id}, Message: {self.last_read_message_id}"
 
     __table_args__ = (
+        # exactly one read pointer per user per chat (duplicates double-count unread messages)
+        UniqueConstraint("user_id", "chat_id", name="uq_read_status_user_id_chat_id"),
         Index("idx_read_status_on_chat_id", "chat_id", postgresql_concurrently=True),
         Index("idx_read_status_on_user_id", "user_id", postgresql_concurrently=True),
     )

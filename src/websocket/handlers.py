@@ -8,7 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.managers.websocket_manager import WebSocketManager
-from src.models import Chat, Message, ReadStatus, User
+from src.models import Chat, Message, User
 from src.utils import clear_cache_for_get_direct_chats, clear_cache_for_get_messages
 from src.websocket.schemas import (
     AddUserToChatSchema,
@@ -19,6 +19,7 @@ from src.websocket.schemas import (
     UserTypingSchema,
 )
 from src.websocket.services import (
+    count_unread_messages,
     get_message_by_guid,
     get_user_chat_id_by_guid,
     mark_last_read_message,
@@ -149,16 +150,19 @@ async def message_read_handler(
         return
 
     # Mark message read for own user, if none is returned, message is already read
-    read_status: ReadStatus | None = await mark_last_read_message(
+    new_last_read_message_id: int | None = await mark_last_read_message(
         db_session, user_id=current_user.id, chat_id=chat_id, last_read_message_id=message.id
     )
-    if read_status:
+    if new_last_read_message_id:
+        # the reader's other tabs use it to update their unread badges
+        unread_messages_count: int = await count_unread_messages(db_session, user_id=current_user.id, chat_id=chat_id)
         outgoing_message = {
             "type": "message_read",
             "user_guid": str(current_user.guid),
             "chat_guid": str(chat_guid),
             "last_read_message_guid": str(message.guid),
-            "last_read_message_created_at": str(message.created_at),
+            "last_read_message_created_at": message.created_at.isoformat(),
+            "unread_messages_count": unread_messages_count,
         }
         # change redis/send ws message showing status is online
         await mark_user_as_online(
@@ -167,6 +171,8 @@ async def message_read_handler(
         if cache_enabled:
             # clear cache for getting messages
             await clear_cache_for_get_messages(cache=cache, chat_guid=chat_guid)
+            # the reader's chat list holds unread counts, so it is stale now
+            await clear_cache_for_get_direct_chats(cache=cache, user=current_user)
 
         await socket_manager.broadcast_to_chat(chat_guid, outgoing_message)
 

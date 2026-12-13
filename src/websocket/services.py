@@ -6,7 +6,8 @@ from uuid import UUID
 import redis.asyncio as aioredis
 from fastapi import WebSocket
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -93,28 +94,50 @@ async def get_message_by_guid(db_session: AsyncSession, *, message_guid: UUID, c
 
 async def mark_last_read_message(
     db_session: AsyncSession, *, user_id: int, chat_id: int, last_read_message_id: int
-) -> ReadStatus | None:
-    query = select(ReadStatus).where(and_(ReadStatus.user_id == user_id, ReadStatus.chat_id == chat_id))
-    result = await db_session.execute(query)
-    read_status: ReadStatus | None = result.scalar_one_or_none()
+) -> int | None:
+    """
+    Atomically moves the user's read pointer forward to `last_read_message_id`.
+    Returns the new pointer, or None if the pointer was already at or beyond it (it never moves backwards,
+    even when several tabs report reads concurrently).
+    """
+    insert_statement = insert(ReadStatus).values(
+        user_id=user_id, chat_id=chat_id, last_read_message_id=last_read_message_id
+    )
+    upsert_statement = insert_statement.on_conflict_do_update(
+        constraint="uq_read_status_user_id_chat_id",
+        set_={"last_read_message_id": insert_statement.excluded.last_read_message_id},
+        where=func.coalesce(ReadStatus.last_read_message_id, 0) < insert_statement.excluded.last_read_message_id,
+    ).returning(ReadStatus.last_read_message_id)
 
-    if not read_status:
-        read_status = ReadStatus(user_id=user_id, chat_id=chat_id)
-        read_status.last_read_message_id = last_read_message_id
-    else:
-        if read_status.last_read_message_id >= last_read_message_id:
-            logging.warn(
-                f"This message has been already read, details: "
-                f"user_id: {user_id}, chat_id: {chat_id}, last_read_message_id: {last_read_message_id}"
-            )
-            return
-        else:
-            read_status.last_read_message_id = last_read_message_id
-
-    db_session.add(read_status)
+    result = await db_session.execute(upsert_statement)
+    new_last_read_message_id: int | None = result.scalar_one_or_none()
     await db_session.commit()
 
-    return read_status
+    if new_last_read_message_id is None:
+        logger.debug(
+            f"Message has been already read, user_id: {user_id}, chat_id: {chat_id}, "
+            f"last_read_message_id: {last_read_message_id}"
+        )
+    return new_last_read_message_id
+
+
+async def count_unread_messages(db_session: AsyncSession, *, user_id: int, chat_id: int) -> int:
+    """Number of other participants' messages in the chat after the user's read pointer."""
+    last_read_message_id = (
+        select(func.coalesce(func.max(ReadStatus.last_read_message_id), 0))
+        .where(and_(ReadStatus.user_id == user_id, ReadStatus.chat_id == chat_id))
+        .scalar_subquery()
+    )
+    query = select(func.count()).where(
+        and_(
+            Message.chat_id == chat_id,
+            Message.user_id != user_id,
+            Message.is_deleted.is_(False),
+            Message.id > last_read_message_id,
+        )
+    )
+    result = await db_session.execute(query)
+    return result.scalar_one()
 
 
 async def get_read_status(db_session: AsyncSession, *, user_id: int, chat_id: int) -> ReadStatus | None:
