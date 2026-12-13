@@ -2,8 +2,12 @@ import logging
 from datetime import datetime, timezone
 
 import redis.asyncio as aioredis
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from src.managers.websocket_manager import WebSocketManager
 from src.models import Chat, Message, User
@@ -41,6 +45,7 @@ async def new_message_handler(
     chats: dict,
     current_user: User,
     cache_enabled: bool,
+    connection_id: str | None = None,
     **kwargs,
 ):
     """
@@ -62,62 +67,90 @@ async def new_message_handler(
             await socket_manager.send_error("Chat has not been added", websocket)
             return
 
-    chat_id = chats.get(chat_guid)
-    try:
-        # Save message and broadcast it back
-        message = Message(
-            content=message_schema.content,
-            chat_id=chat_id,
-            user_id=current_user.id,
-        )
+    chat_id = chats[chat_guid]
+    client_message_id = message_schema.client_message_id
+    values = {
+        "chat_id": chat_id,
+        "user_id": current_user.id,
+        "content": message_schema.content,
+        "client_message_id": client_message_id,
+    }
+    if client_message_id is None:
+        message = Message(**values)
         db_session.add(message)
-        await db_session.flush()  # to generate id
+        await db_session.flush()
+        already_saved = False
+    else:
+        statement = (
+            insert(Message)
+            .values(**values)
+            .on_conflict_do_nothing(
+                index_elements=[Message.chat_id, Message.user_id, Message.client_message_id],
+                index_where=Message.client_message_id.is_not(None),
+            )
+            .returning(Message)
+        )
+        message = await db_session.scalar(statement)
+        already_saved = message is None
+        if already_saved:
+            message = (
+                await db_session.execute(
+                    select(Message).where(
+                        Message.chat_id == chat_id,
+                        Message.user_id == current_user.id,
+                        Message.client_message_id == client_message_id,
+                    )
+                )
+            ).scalar_one()
 
-        # Update the updated_at field of the chat
-        chat: Chat = await db_session.get(Chat, chat_id)
+    if not already_saved:
+        chat = await db_session.get(Chat, chat_id, options=[selectinload(Chat.users)])
         chat.updated_at = datetime.now(timezone.utc)
-        db_session.add(chat)
+        is_first_message = await count_chat_messages(db_session, chat_id=chat_id, limit=2) == 1
 
-        # the first message of a chat makes the chat visible to both participants
-        is_first_message: bool = await count_chat_messages(db_session, chat_id=chat_id, limit=2) == 1
-
-        await db_session.commit()
-        await db_session.refresh(message, attribute_names=["user", "chat"])  # ?
-        await db_session.refresh(chat, attribute_names=["users"])  # ?
-
-    except Exception as exc_info:
-        await db_session.rollback()
-        logger.exception(f"[new_message] Exception, rolling back session, detail: {exc_info}")
-        raise exc_info
-
-    await mark_user_as_online(
-        cache=cache, current_user=current_user, socket_manager=socket_manager, chat_guid=chat_guid
-    )
-    # clear cache for all users
-    if cache_enabled:
-        for user in chat.users:
-            await clear_cache_for_get_direct_chats(cache=cache, user=user)
-        # clear cache for getting messages
-        await clear_cache_for_get_messages(cache=cache, chat_guid=chat_guid)
-
-    send_message_schema = SendMessageSchema(
+    await db_session.commit()
+    outgoing = SendMessageSchema(
         message_guid=message.guid,
-        chat_guid=chat.guid,
+        chat_guid=message_schema.chat_guid,
         user_guid=current_user.guid,
         content=message.content,
         created_at=message.created_at,
         is_read=False,
-        client_message_id=message_schema.client_message_id,
-    )
-    outgoing_message: dict = send_message_schema.model_dump_json()
+        client_message_id=client_message_id,
+    ).model_dump(mode="json")
 
-    await socket_manager.broadcast_to_chat(chat_guid, outgoing_message)
+    # Confirm the database commit even when Redis cannot relay the event. On a retry, confirm only to the sender.
+    if connection_id or already_saved:
+        try:
+            await websocket.send_json(outgoing)
+        except (RuntimeError, OSError, WebSocketDisconnect):
+            logger.info("Message committed after the sending socket disconnected")
+    if already_saved:
+        return
 
-    if is_first_message:
-        # published after the message: connections that join the chat through this notice never receive
-        # the first message as a separate "new" event (the notice itself counts it), so it is counted once
-        logger.info("Notifying participants about newly created chat")
-        await send_new_chat_created_ws_message(socket_manager=socket_manager, current_user=current_user, chat=chat)
+    try:
+        if cache_enabled:
+            for user in chat.users:
+                await clear_cache_for_get_direct_chats(cache=cache, user=user)
+            await clear_cache_for_get_messages(cache=cache, chat_guid=chat_guid)
+    except RedisError:
+        logger.exception("Could not invalidate caches for a committed message")
+
+    try:
+        if connection_id is not None:
+            outgoing["sender_connection_id"] = connection_id
+        await socket_manager.broadcast_to_chat(chat_guid, outgoing)
+        if is_first_message:
+            await send_new_chat_created_ws_message(socket_manager=socket_manager, current_user=current_user, chat=chat)
+    except RedisError:
+        logger.exception("Could not publish a committed message")
+
+    try:
+        await mark_user_as_online(
+            cache=cache, current_user=current_user, socket_manager=socket_manager, chat_guid=chat_guid
+        )
+    except RedisError:
+        logger.exception("Could not update presence after a committed message")
 
 
 @socket_manager.handler("message_read")

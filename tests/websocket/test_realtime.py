@@ -298,3 +298,28 @@ async def test_disconnect_leaves_no_subscriptions_or_connections_behind(
         await wait_until_unsubscribed(websocket_redis, channel)
     for user in (bob_user, emily_user):
         assert not await websocket_redis.exists(f"user:{user.guid}:connections")
+
+
+async def test_retried_send_confirms_the_same_message(
+    connect_ws, db_session: AsyncSession, bob_user: User, emily_user: User, bob_emily_chat: Chat
+):
+    bob = await connect_ws(bob_user)
+    emily = await connect_ws(emily_user)
+    payload = {
+        "type": "new_message",
+        "chat_guid": str(bob_emily_chat.guid),
+        "client_message_id": "retry-one",
+        "content": "Send this once",
+    }
+    await bob.send_json(payload)
+    original = await bob.receive_until(of_type("new"))
+    assert (await emily.receive_until(of_type("new")))["message_guid"] == original["message_guid"]
+    await bob.close()
+
+    bob = await connect_ws(bob_user)
+    await bob.send_json(payload)
+    confirmation = await bob.receive_until(of_type("new"))
+    assert confirmation == original
+    assert not [message for message in await emily.collect(0.3) if of_type("new")(message)]
+    saved_count = await db_session.scalar(select(func.count()).select_from(Message))
+    assert saved_count == 1

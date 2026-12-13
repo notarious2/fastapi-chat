@@ -219,6 +219,7 @@ async def get_chat_messages(
             created_at=message.created_at,
             chat_guid=message.chat.guid,
             user_guid=message.user.guid,
+            client_message_id=message.client_message_id if message.user_id == user_id else None,
             is_read=message.id
             <= (other_user_last_read_message_id if message.user.id == user_id else my_last_read_message_id),
         )
@@ -280,6 +281,7 @@ async def get_older_chat_messages(
             created_at=message.created_at,
             chat_guid=message.chat.guid,
             user_guid=message.user.guid,
+            client_message_id=message.client_message_id if message.user_id == user_id else None,
             is_read=message.id
             <= (other_user_last_read_message_id if message.user.id == user_id else my_last_read_message_id),
         )

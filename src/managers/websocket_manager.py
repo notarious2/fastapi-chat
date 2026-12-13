@@ -148,7 +148,7 @@ class WebSocketManager:
             return
 
         payload: dict | None = None
-        if '"chat_deleted"' in data:
+        if '"chat_deleted"' in data or '"sender_connection_id"' in data:
             payload = json.loads(data)
         sockets = list(self.chats.get(channel, ()))  # copy: the set may change while sending
         if payload and payload.get("type") == "chat_deleted":
@@ -156,8 +156,10 @@ class WebSocketManager:
             for socket in sockets:
                 self.connection_chats.get(socket, {}).pop(channel, None)
                 await self.remove_user_from_chat(channel, socket)
-            sender = payload.pop("sender_connection_id", None)
-            sockets = [socket for socket in sockets if self.connection_ids.get(socket) != sender]
+        if payload and "sender_connection_id" in payload:
+            sender = payload.pop("sender_connection_id")
+            if sender is not None:
+                sockets = [socket for socket in sockets if self.connection_ids.get(socket) != sender]
             data = json.dumps(payload)
         await self._send_to_sockets(sockets, data)
 

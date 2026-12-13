@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import UUID4, BaseModel, field_validator
+from pydantic import UUID4, BaseModel, Field, field_validator
 
 from src.config import settings
 from src.models import ChatType
@@ -78,6 +78,7 @@ class LastReadMessageSchema(BaseModel):
 
 class GetMessageSchema(BaseModel):
     message_guid: UUID4
+    client_message_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     user_guid: UUID4
     chat_guid: UUID4
     content: str

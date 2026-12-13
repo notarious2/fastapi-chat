@@ -110,6 +110,7 @@ class Message(BaseModel):
     guid: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4)
     message_type: Mapped[str] = mapped_column(Enum(MessageType, inherit_schema=True), default=MessageType.TEXT)
     content: Mapped[str] = mapped_column(String(5000))
+    client_message_id: Mapped[str | None] = mapped_column(String(64))
     user_id: Mapped[int] = mapped_column(ForeignKey("user.id"))
     chat_id: Mapped[int] = mapped_column(ForeignKey("chat.id"))
 
@@ -128,6 +129,14 @@ class Message(BaseModel):
         Index("idx_message_on_user_id_chat_id", "chat_id", "user_id", postgresql_concurrently=True),
         # message pages of a chat, newest first (see get_chat_messages, get_older_chat_messages)
         Index("idx_message_on_chat_id_created_at_id", "chat_id", "created_at", "id", postgresql_concurrently=True),
+        Index(
+            "uq_message_chat_sender_client_id",
+            "chat_id",
+            "user_id",
+            "client_message_id",
+            unique=True,
+            postgresql_where=client_message_id.is_not(None),
+        ),
         # messages looked up by guid (read receipts, paging cursor)
         Index("idx_message_on_guid", "guid", postgresql_concurrently=True),
     )
