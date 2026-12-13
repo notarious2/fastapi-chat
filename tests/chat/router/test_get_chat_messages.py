@@ -5,7 +5,8 @@ import pytest
 from fastapi import status
 from httpx import AsyncClient, Response
 
-from src.models import Chat, ReadStatus
+from src.authentication.utils import create_access_token
+from src.models import Chat, ReadStatus, User
 
 
 @pytest.mark.integration
@@ -91,6 +92,25 @@ async def test_get_messages_fails_given_user_is_not_chat_participant(
     url: str = f"/chat/{bob_emily_chat.guid}/messages/"
 
     response: Response = await authenticated_doug_client.get(url)
+
+    assert response.status_code == status.HTTP_409_CONFLICT
+    assert response.json() == {"detail": "You don't have access to this chat"}
+
+
+@pytest.mark.integration
+async def test_get_messages_fails_for_non_participant_even_when_messages_are_cached(
+    async_client: AsyncClient, bob_user: User, doug_user: User, bob_emily_chat: Chat, bob_emily_chat_messages_history
+):
+    url: str = f"/chat/{bob_emily_chat.guid}/messages/"
+
+    # bob (a participant) populates the cache
+    async_client.cookies.update({"access_token": create_access_token(subject=bob_user.email)})
+    response: Response = await async_client.get(url)
+    assert response.status_code == status.HTTP_200_OK
+
+    # doug (not a participant) requests the same page
+    async_client.cookies.update({"access_token": create_access_token(subject=doug_user.email)})
+    response = await async_client.get(url)
 
     assert response.status_code == status.HTTP_409_CONFLICT
     assert response.json() == {"detail": "You don't have access to this chat"}

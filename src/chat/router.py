@@ -80,23 +80,25 @@ async def get_user_messages_in_chat(
     if not chat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat with provided guid does not exist")
 
+    # access must be checked before anything (including the cache) is returned
+    if current_user not in chat.users:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You don't have access to this chat")
+
     # determine the number of unread messages
     unread_messages_count: int = await get_unread_messages_count(db_session, user_id=current_user.id, chat=chat)
 
     # get larger of provided messages size or unread messages
     size: int = max(size, unread_messages_count)
 
-    # determine cache key
-    cache_key: str = f"messages_{chat_guid}_{size}"
+    # the response depends on the requesting user (read status), so the cache key is per user;
+    # it still matches the `messages_{chat_guid}_*` pattern used for invalidation
+    cache_key: str = f"messages_{chat_guid}_{current_user.guid}_{size}"
 
     if cache_enabled:
         # return cached chat messages if key exists
         if cached_chat_messages := await cache.get(cache_key):
             logger.info("Cache: Messages")
             return json.loads(cached_chat_messages)
-
-    if current_user not in chat.users:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You don't have access to this chat")
 
     messages, has_more_messages, last_read_message = await get_chat_messages(
         db_session, user_id=current_user.id, chat=chat, size=size
