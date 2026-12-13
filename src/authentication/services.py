@@ -8,6 +8,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from src.config import settings
 from src.models import User
@@ -25,13 +26,15 @@ async def authenticate_user(db_session: AsyncSession, login_identifier: str, pas
 
     # the password is always checked (against a dummy hash for unknown users), so the response time does not
     # reveal whether an account exists
-    password_matches = verify_password(
-        plain_password=password, hashed_password=user.password if user else _dummy_password_hash()
-    )
+    password_matches = await run_in_threadpool(_verify_login_password, password, user.password if user else None)
     if not user or not password_matches or user.is_deleted:
         return None
 
     return user
+
+
+def _verify_login_password(password: str, password_hash: str | None) -> bool:
+    return verify_password(plain_password=password, hashed_password=password_hash or _dummy_password_hash())
 
 
 @functools.cache

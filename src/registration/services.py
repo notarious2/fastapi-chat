@@ -8,6 +8,7 @@ from PIL import Image, UnidentifiedImageError
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from src.config import settings
 from src.models import User
@@ -56,6 +57,10 @@ async def validate_profile_image(uploaded_image: UploadFile) -> ProfileImage:
             detail=f"Profile image must not be larger than {MAX_PROFILE_IMAGE_BYTES // (1024 * 1024)} MB",
         )
 
+    return await run_in_threadpool(_verify_profile_image, data)
+
+
+def _verify_profile_image(data: bytes) -> ProfileImage:
     try:
         with Image.open(BytesIO(data)) as image:
             image_format: str | None = image.format
@@ -88,7 +93,7 @@ async def get_user_by_email_or_username(db_session: AsyncSession, *, email: str,
 
 
 async def create_user(db_session: AsyncSession, *, user_schema: UserRegisterSchema) -> User:
-    hashed_password = get_hashed_password(user_schema.password)
+    hashed_password = await run_in_threadpool(get_hashed_password, user_schema.password)
     new_user = User(
         username=user_schema.username.lower(),
         email=user_schema.email.lower(),
@@ -125,14 +130,18 @@ class ImageSaver:
 
         match settings.ENVIRONMENT:
             case "development":
-                return await self._save_image_to_static(user, image, filename)
+                image_url = await run_in_threadpool(self._save_image_to_static, image, filename)
             case "production":
-                return await self._save_image_to_aws_bucket(user, image, filename)
+                image_url = await run_in_threadpool(self._save_image_to_aws_bucket, image, filename)
             case _:
                 logger.error(f"Unsupported environment: {settings.ENVIRONMENT}")
                 return None
 
-    async def _save_image_to_static(self, user: User, image: ProfileImage, filename: str) -> str:
+        if image_url:
+            await self._store_image_url(user, image_url)
+        return image_url
+
+    def _save_image_to_static(self, image: ProfileImage, filename: str) -> str:
         """
         Saves the resized user image to the static folder 'static/images/profile' (development environment)
         and returns the URL address where the image is saved.
@@ -144,15 +153,9 @@ class ImageSaver:
         file_path = f"{folder_path}/{filename}"
         resized_image.save(file_path, resized_image.format)
 
-        # Form the URL address for the saved image
-        image_url = file_path.replace("src/", "/")
+        return file_path.replace("src/", "/")
 
-        # Update user information with the image URL and commit to the database
-        await self._store_image_url(user, image_url)
-
-        return image_url
-
-    async def _save_image_to_aws_bucket(self, user: User, image: ProfileImage, filename: str) -> str | None:
+    def _save_image_to_aws_bucket(self, image: ProfileImage, filename: str) -> str | None:
         """
         Uploads the resized user image to an AWS S3 bucket (production environment).
         Returns the URL address where the image is saved, or None if upload is not configured.
@@ -175,22 +178,13 @@ class ImageSaver:
                     in_memory_image_file, aws_bucket, filename, ExtraArgs={"ContentType": image.content_type}
                 )
 
-            # Form the URL address for the saved image
-            image_url: str = f"https://{aws_bucket}.s3.amazonaws.com/{filename}"
+            return f"https://{aws_bucket}.s3.amazonaws.com/{filename}"
 
-            # Update user information with the image URL and commit to the database
-            await self._store_image_url(user, image_url)
-
-            return image_url
-
-        else:
-            logger.error(f"AWS client or bucket information is missing when registering: {user.guid}")
-            return None
+        logger.error("AWS client or bucket information is missing when saving %s", filename)
+        return None
 
     def _resize_image(self, file, width=600, height=600) -> Image:
-        image = Image.open(file)
-        image_format: str | None = image.format
-        resized_image: Image = image.resize((width, height), Image.LANCZOS)
-        resized_image.format = image_format
-
+        with Image.open(file) as image:
+            resized_image = image.resize((width, height), Image.LANCZOS)
+            resized_image.format = image.format
         return resized_image

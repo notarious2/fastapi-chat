@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from src.admin.models import AdminUser
@@ -51,7 +52,7 @@ async def authenticate_admin_user(db_session: AsyncSession, login_identifier: st
         return None
 
     # if admin is found check password
-    if not verify_password(plain_password=password, hashed_password=admin.password):
+    if not await run_in_threadpool(verify_password, plain_password=password, hashed_password=admin.password):
         return None
 
     return admin
