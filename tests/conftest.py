@@ -14,7 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from src.authentication.utils import create_access_token
 from src.config import settings
-from src.database import get_async_session, metadata, redis_pool
+from src.database import get_async_session, get_session_maker, metadata, redis_pool
 from src.main import app
 from src.models import Chat, ChatType, Message, ReadStatus, User
 from src.utils import get_hashed_password
@@ -26,8 +26,8 @@ DATABASE_URL_TEST = (
 engine_test = create_async_engine(DATABASE_URL_TEST, connect_args={"server_settings": {"jit": "off"}})
 autocommit_engine = engine_test.execution_options(isolation_level="AUTOCOMMIT")
 
-async_session_maker = sessionmaker(autocommit_engine, class_=AsyncSession, expire_on_commit=False)
-metadata.bind = engine_test
+# the app runs with regular transactions, like in production; autocommit is only used for DDL below
+async_session_maker = sessionmaker(engine_test, class_=AsyncSession, expire_on_commit=False)
 
 
 async def override_get_async_session() -> AsyncGenerator[AsyncSession, None]:
@@ -36,6 +36,7 @@ async def override_get_async_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 app.dependency_overrides[get_async_session] = override_get_async_session
+app.dependency_overrides[get_session_maker] = lambda: async_session_maker
 
 
 @pytest.fixture

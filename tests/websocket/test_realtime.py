@@ -242,3 +242,19 @@ async def test_connection_left_by_a_dead_worker_does_not_keep_user_online(
     await bob_ws.close()
 
     await emily_ws.receive_until(status_of(bob_user, "offline"))
+
+
+async def test_idle_websockets_do_not_hold_database_connections(
+    connect_ws, bob_user: User, emily_user: User, bob_emily_chat: Chat
+):
+    from tests.conftest import engine_test
+
+    checked_out_before = engine_test.pool.checkedout()
+    sockets = [await connect_ws(user) for user in (bob_user, bob_user, emily_user)]
+    await send_message(sockets[0], bob_emily_chat, "hello")
+    await sockets[2].receive_until(of_type("new"))
+    # messages of a socket are handled in order: this reply means the "hello" handler has finished
+    await sockets[0].send_json({"type": "__ready__"})
+    await sockets[0].receive_until(lambda message: message.get("message") == "Type: __ready__ was not found")
+
+    assert engine_test.pool.checkedout() == checked_out_before

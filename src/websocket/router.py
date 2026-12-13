@@ -6,8 +6,9 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from fastapi_limiter.depends import WebSocketRateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
-from src.database import get_async_session
+from src.database import get_async_session, get_session_maker
 from src.dependencies import get_cache, get_cache_setting, get_current_user, verify_websocket_origin
 from src.models import User
 from src.websocket.exceptions import WebsocketTooManyRequests
@@ -33,6 +34,7 @@ async def websocket_endpoint(
     websocket: WebSocket,
     current_user: User = Depends(get_current_user),
     db_session: AsyncSession = Depends(get_async_session),
+    session_maker: sessionmaker = Depends(get_session_maker),
     cache: aioredis.Redis = Depends(get_cache),
     cache_enabled: bool = Depends(get_cache_setting),
 ):
@@ -44,6 +46,9 @@ async def websocket_endpoint(
     # guid/id pairs of the user's chats, to easily get chat_id based on chat_guid later;
     # handlers and the socket manager keep it up to date for this connection
     chats: dict[str, int] = await get_user_active_direct_chats(db_session, current_user=current_user) or {}
+    # give the connection back to the pool: an idle websocket must not hold a database connection,
+    # every incoming message gets its own short-lived session instead
+    await db_session.close()
 
     user_status_task: asyncio.Task | None = None
     connection_counted = False
@@ -75,16 +80,17 @@ async def websocket_endpoint(
                     await socket_manager.send_error(f"Type: {message_type} was not found", websocket)
                     continue
 
-                await handler(
-                    websocket=websocket,
-                    db_session=db_session,
-                    cache=cache,
-                    incoming_message=incoming_message,
-                    chats=chats,
-                    current_user=current_user,
-                    cache_enabled=cache_enabled,
-                    connection_id=connection_id,
-                )
+                async with session_maker() as event_session:
+                    await handler(
+                        websocket=websocket,
+                        db_session=event_session,
+                        cache=cache,
+                        incoming_message=incoming_message,
+                        chats=chats,
+                        current_user=current_user,
+                        cache_enabled=cache_enabled,
+                        connection_id=connection_id,
+                    )
 
             except WebSocketDisconnect:
                 raise
@@ -98,9 +104,9 @@ async def websocket_endpoint(
                 logger.exception(f"User: {current_user} sent too many ws requests")
                 await socket_manager.send_error("You have sent too many requests", websocket)
             except Exception as excinfo:
-                # one failing message (e.g. a database error) must not kill the connection
+                # one failing message (e.g. a database error) must not kill the connection;
+                # its session has been rolled back and closed by the context manager
                 logger.exception(f"Websocket handler error, detail: {excinfo}")
-                await db_session.rollback()
                 await socket_manager.send_error("Could not process the message", websocket)
 
     except WebSocketDisconnect:

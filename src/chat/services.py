@@ -44,7 +44,7 @@ async def get_direct_chat_by_users(
     )
 
     result = await db_session.execute(query)
-    chat: Chat | None = result.scalar_one_or_none()
+    chat: Chat | None = result.scalars().first()
 
     return chat
 
@@ -139,6 +139,12 @@ async def get_user_direct_chats(db_session: AsyncSession, *, current_user: User)
     return chats
 
 
+async def lock_direct_chat_creation(db_session: AsyncSession, *, first_user: User, second_user: User) -> None:
+    """Transaction-level advisory lock for creating a direct chat between two users (released on commit)."""
+    low, high = sorted((first_user.id, second_user.id))
+    await db_session.execute(select(func.pg_advisory_xact_lock(low, high)))
+
+
 async def direct_chat_exists(db_session: AsyncSession, *, current_user: User, recipient_user: User) -> bool:
     query = select(Chat.id).where(
         and_(
@@ -149,7 +155,7 @@ async def direct_chat_exists(db_session: AsyncSession, *, current_user: User, re
         )
     )
     result = await db_session.execute(query)
-    existing_chat = result.scalar_one_or_none()
+    existing_chat = result.scalars().first()
     return existing_chat is not None
 
 

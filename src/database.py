@@ -38,8 +38,14 @@ class BaseModel(DeclarativeBase):
         return {field.name: getattr(self, field.name) for field in self.__table__.c}
 
 
+# Regular transactions (commit/rollback are meaningful). Every worker process has its own pool, so the
+# database must allow (DB_POOL_SIZE + DB_MAX_OVERFLOW) * workers connections.
 engine = create_async_engine(
-    DATABASE_URL, pool_size=40, max_overflow=20, pool_recycle=3600, isolation_level="AUTOCOMMIT"
+    DATABASE_URL,
+    pool_size=settings.DB_POOL_SIZE,
+    max_overflow=settings.DB_MAX_OVERFLOW,
+    pool_recycle=3600,
+    pool_pre_ping=True,
 )
 async_session_maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -47,6 +53,11 @@ async_session_maker = sessionmaker(engine, class_=AsyncSession, expire_on_commit
 async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
     async with async_session_maker() as session:
         yield session
+
+
+def get_session_maker() -> sessionmaker:
+    """Session factory for code that opens its own short-lived sessions (e.g. one per websocket event)."""
+    return async_session_maker
 
 
 def create_redis_pool():

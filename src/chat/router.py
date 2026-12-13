@@ -26,6 +26,7 @@ from src.chat.services import (
     get_unread_messages_count,
     get_user_by_guid,
     get_user_direct_chats,
+    lock_direct_chat_creation,
 )
 from src.config import settings
 from src.database import get_async_session
@@ -48,19 +49,24 @@ async def create_direct_chat_view(
     recipient_user_guid = create_direct_chat_schema.recipient_user_guid
     recipient_user: User | None = await get_user_by_guid(db_session, user_guid=recipient_user_guid)
 
-    # TODO: must check that recipient user is not the same as initiator
     if not recipient_user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"There is no recipient user with provided guid [{recipient_user_guid}]",
         )
 
+    if recipient_user.id == current_user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot create a chat with yourself")
+
+    # serialize chat creation for this pair of users until the transaction ends, so that two concurrent
+    # requests (double click, both users at once) cannot both create a chat
+    await lock_direct_chat_creation(db_session, first_user=current_user, second_user=recipient_user)
+
     if await direct_chat_exists(db_session, current_user=current_user, recipient_user=recipient_user):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=f"Chat with recipient user exists [{recipient_user_guid}]"
         )
 
-    # Check if the data is already in the cache
     chat: Chat = await create_direct_chat(db_session, initiator_user=current_user, recipient_user=recipient_user)
 
     return chat

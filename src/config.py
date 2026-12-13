@@ -38,6 +38,9 @@ class GlobalSettings(BaseSettings):
     DB_SCHEMA: str = "chat"
     # specify single database url
     DATABASE_URL: str | None = None
+    # per worker process: 4 workers * (5 + 5) = 40 connections at most
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 5
 
     # authentication related
     JWT_ACCESS_SECRET_KEY: str = DEVELOPMENT_SECRETS["JWT_ACCESS_SECRET_KEY"]
