@@ -9,20 +9,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: pipx install poetry
-      - name: Install Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11.3"
+          python-version-file: .python-version
+      - run: pipx install poetry==1.8.3
       - name: Install dependencies
         run: |
-          poetry env use "3.11.3"
+          poetry env use python
           poetry export --only lint --output lint-requirements.txt
           pip install -r lint-requirements.txt
-      - name: Ruff Linter
-        run: ruff check --output-format=github .
-      - name: Ruff Formatter
-        run: ruff format . --check
+      - run: ruff check --output-format=github .
+      - run: ruff format . --check
+
   test:
     if: "!contains(github.event.head_commit.message, '--no-ci')"
     name: Run Tests
@@ -36,6 +34,11 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       redis:
         image: redis:7.0.12-alpine
         options: >-
@@ -45,22 +48,24 @@ jobs:
           --health-retries 5
         ports:
           - 6379:6379
+    env:
+      DB_HOST: localhost
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
     steps:
       - uses: actions/checkout@v4
-      - run: pipx install poetry
-      - name: Install Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11.3"
-
-      - uses: actions/setup-python@v4
-        with:
-          python-version: 3.11.3
-      - run: |
-          poetry env use "3.11.3"
+          python-version-file: .python-version
+      - run: pipx install poetry==1.8.3
+      - name: Install dependencies
+        run: |
+          poetry env use python
           poetry install
-          poetry run pytest -x -n auto --dist loadfile
+      - name: Check migrations
         env:
-          DB_HOST: "localhost"
-          REDIS_HOST: "localhost"
-          REDIS_PORT: "6379"
+          ENVIRONMENT: development
+        run: |
+          poetry run alembic upgrade head
+          poetry run alembic check
+      - run: poetry run pytest -x -n auto --dist loadfile
