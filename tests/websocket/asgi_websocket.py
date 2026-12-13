@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from typing import Any, Callable
 
 
@@ -26,7 +27,8 @@ class ASGIWebSocketClient:
         self.close_code: int | None = None
 
     def _scope(self) -> dict:
-        headers = [(b"host", b"test")]
+        # a unique forwarded-for address gives every test client its own rate limit bucket
+        headers = [(b"host", b"test"), (b"x-forwarded-for", f"test-{uuid.uuid4()}".encode())]
         if self.cookies:
             cookie = "; ".join(f"{key}={value}" for key, value in self.cookies.items())
             headers.append((b"cookie", cookie.encode()))
