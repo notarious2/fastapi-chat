@@ -8,7 +8,7 @@ from fastapi_limiter.depends import WebSocketRateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_async_session
-from src.dependencies import get_cache, get_cache_setting, get_current_user
+from src.dependencies import get_cache, get_cache_setting, get_current_user, verify_websocket_origin
 from src.models import User
 from src.websocket.exceptions import WebsocketTooManyRequests
 from src.websocket.handlers import socket_manager
@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 websocket_router = APIRouter()
 
 
-@websocket_router.websocket("/ws/")
+# the origin is verified first, before authentication and before the handshake is accepted
+@websocket_router.websocket("/ws/", dependencies=[Depends(verify_websocket_origin)])
 async def websocket_endpoint(
     websocket: WebSocket,
     current_user: User = Depends(get_current_user),

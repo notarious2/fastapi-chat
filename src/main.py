@@ -13,6 +13,7 @@ from src.admin.admin import admin_models
 from src.admin.authentication_backend import authentication_backend
 from src.config import LOGGING_CONFIG, settings
 from src.database import engine, redis_pool
+from src.dependencies import get_allowed_origins
 from src.routers import routers
 
 # from sentry_sdk.integrations.asyncpg import AsyncPGIntegration
@@ -47,7 +48,7 @@ for router in routers:
     app.include_router(router)
 
 
-allowed_origins = settings.ALLOWED_ORIGINS.split(",")
+allowed_origins = sorted(get_allowed_origins())
 
 
 app.add_middleware(

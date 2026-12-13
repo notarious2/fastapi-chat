@@ -2,7 +2,7 @@ from typing import Annotated
 
 import jwt
 import redis.asyncio as aioredis
-from fastapi import Cookie, Depends, HTTPException, status
+from fastapi import Cookie, Depends, HTTPException, WebSocket, WebSocketException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.authentication.services import get_user_by_login_identifier
@@ -60,3 +60,19 @@ async def get_cache_setting():
 
 async def get_cache() -> aioredis.Redis:
     return aioredis.Redis(connection_pool=redis_pool)
+
+
+def get_allowed_origins() -> set[str]:
+    return {origin.strip().rstrip("/") for origin in settings.ALLOWED_ORIGINS.split(",") if origin.strip()}
+
+
+async def verify_websocket_origin(websocket: WebSocket) -> None:
+    """
+    Browsers attach cookies to cross-site websocket handshakes (cookies are SameSite=None) and CORS does not
+    apply to websockets, so any website could open an authenticated socket on behalf of a visitor
+    (cross-site websocket hijacking). Browsers always send Origin, so reject handshakes from unknown origins.
+    Clients without an Origin header (non-browser clients) cannot ride a victim's cookies and are allowed.
+    """
+    origin = websocket.headers.get("origin")
+    if origin is not None and origin.rstrip("/") not in get_allowed_origins():
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION, reason="Origin not allowed")
