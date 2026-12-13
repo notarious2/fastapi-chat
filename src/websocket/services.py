@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.authentication.sessions import session_exists
 from src.config import settings
 from src.managers.websocket_manager import WebSocketManager
 from src.models import Chat, ChatType, Message, ReadStatus, User
@@ -87,6 +88,26 @@ async def check_user_statuses(
         except Exception as exc:
             logger.exception(f"Could not send user status, detail: {exc}")
         await asyncio.sleep(settings.SECONDS_TO_SEND_USER_STATUS)
+
+
+SESSION_ENDED_CLOSE_CODE = 4401
+
+
+async def close_when_session_ends(websocket, cache: aioredis.Redis, session_id: str) -> None:
+    """
+    A websocket is authenticated once, at the handshake. This closes it once its login session has ended
+    (logout, account claimed by Google sign-in), so it does not keep receiving messages afterwards.
+    """
+    while True:
+        await asyncio.sleep(settings.SECONDS_TO_CHECK_SESSION)
+        try:
+            if not await session_exists(cache, session_id):
+                await websocket.close(code=SESSION_ENDED_CLOSE_CODE, reason="Session has ended")
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception(f"Could not check the websocket's session, detail: {exc}")
 
 
 async def mark_user_as_offline(

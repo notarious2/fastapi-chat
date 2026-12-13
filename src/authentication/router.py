@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from typing import Annotated
 
 import jwt
+import redis.asyncio as aioredis
 from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi_limiter.depends import RateLimiter
@@ -18,15 +19,36 @@ from src.authentication.services import (
     update_user_last_login,
     verify_google_token,
 )
+from src.authentication.sessions import create_session, end_all_sessions, end_session, rotate_refresh_token
 from src.authentication.utils import create_access_token, create_refresh_token
 from src.config import settings
 from src.database import get_async_session
-from src.dependencies import get_current_user
+from src.dependencies import get_cache
 from src.models import User
 
 logger = logging.getLogger(__name__)
 
 auth_router = APIRouter(tags=["Authentication"])
+
+
+def set_auth_cookies(response: Response, *, access_token: str, refresh_token: str) -> None:
+    response.set_cookie(key="access_token", value=access_token, httponly=True, samesite="none", secure=True)
+    response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, samesite="none", secure=True)
+
+
+async def start_session(response: Response, cache: aioredis.Redis, *, user: User, login_identifier: str) -> None:
+    """Creates a server-side session for the user and sets its access and refresh token cookies."""
+    session_id, refresh_token_id = await create_session(cache, user=user)
+    set_auth_cookies(
+        response,
+        access_token=create_access_token(login_identifier, session_version=user.session_version, session_id=session_id),
+        refresh_token=create_refresh_token(
+            login_identifier,
+            session_version=user.session_version,
+            session_id=session_id,
+            refresh_token_id=refresh_token_id,
+        ),
+    )
 
 
 @auth_router.post(
@@ -42,6 +64,7 @@ async def login_with_google(
     google_login_schema: GoogleLoginSchema,
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
+    cache: aioredis.Redis = Depends(get_cache),
 ):
     if not settings.GOOGLE_CLIENT_ID:
         logger.error("Google sign-in is refused: GOOGLE_CLIENT_ID is not configured")
@@ -67,15 +90,12 @@ async def login_with_google(
             # may not own the email (registration does not verify emails), so it is claimed: the password is
             # disabled and every existing session ends. From now on the account signs in with Google only.
             await claim_account_for_google(db_session, user=user)
+            await end_all_sessions(cache, user=user)
         # update last login for existing user
         background_tasks.add_task(update_user_last_login, db_session, user=user)
 
-    access_token: str = create_access_token(email, session_version=user.session_version)
-    refresh_token: str = create_refresh_token(email, session_version=user.session_version)
-
     # Send access and refresh tokens in HTTP only cookies
-    response.set_cookie(key="access_token", value=access_token, httponly=True, samesite="none", secure=True)
-    response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, samesite="none", secure=True)
+    await start_session(response, cache, user=user, login_identifier=email)
 
     login_response = UserLoginResponseSchema.model_validate(user)
     return login_response
@@ -93,6 +113,7 @@ async def login(
     response: Response,
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
+    cache: aioredis.Redis = Depends(get_cache),
     form_data: OAuth2PasswordRequestForm = Depends(),
 ):
     login_identifier, password = form_data.username.lower(), form_data.password
@@ -107,11 +128,7 @@ async def login(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect email/username or password")
 
     # create token based on login identifier instead of static username/email
-    access_token: str = create_access_token(login_identifier, session_version=user.session_version)
-    refresh_token: str = create_refresh_token(login_identifier, session_version=user.session_version)
-
-    response.set_cookie(key="access_token", value=access_token, httponly=True, samesite="none", secure=True)
-    response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, samesite="none", secure=True)
+    await start_session(response, cache, user=user, login_identifier=login_identifier)
 
     # update last login date
     background_tasks.add_task(update_user_last_login, db_session, user=user)
@@ -125,6 +142,7 @@ async def get_new_access_token_from_refresh_token(
     refresh_token: Annotated[str, Cookie()],
     response: Response,
     db_session: AsyncSession = Depends(get_async_session),
+    cache: aioredis.Redis = Depends(get_cache),
 ):
     try:
         payload = jwt.decode(refresh_token, settings.JWT_REFRESH_SECRET_KEY, algorithms=[settings.ENCRYPTION_ALGORITHM])
@@ -165,37 +183,64 @@ async def get_new_access_token_from_refresh_token(
     if payload.get("ver", 0) != user.session_version:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
 
-    new_access_token = create_access_token(
-        login_identifier,
-        expires_delta=timedelta(minutes=settings.NEW_ACCESS_TOKEN_EXPIRE_MINUTES),
-        session_version=user.session_version,
-    )
+    if session_id := payload.get("sid"):
+        # rotation: this refresh token is replaced by a new one (see src.authentication.sessions)
+        refresh_token_id: str | None = await rotate_refresh_token(
+            cache, session_id=session_id, refresh_token_id=payload.get("jti", "")
+        )
+        if not refresh_token_id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
+    else:
+        # a refresh token issued before server-side sessions: move it onto a session
+        session_id, refresh_token_id = await create_session(cache, user=user)
 
-    response.set_cookie(key="access_token", value=new_access_token, httponly=True, samesite="none", secure=True)
+    set_auth_cookies(
+        response,
+        access_token=create_access_token(login_identifier, session_version=user.session_version, session_id=session_id),
+        refresh_token=create_refresh_token(
+            login_identifier,
+            session_version=user.session_version,
+            session_id=session_id,
+            refresh_token_id=refresh_token_id,
+        ),
+    )
 
     return "Access token has been successfully refreshed"
 
 
-@auth_router.get("/logout/", summary="Logout by removing http-only cookies")
-async def logout(response: Response, current_user: User = Depends(get_current_user)):
+# POST is the method to use; GET is still accepted for frontends deployed before the change
+@auth_router.api_route("/logout/", methods=["POST", "GET"], summary="Logout: end the session and remove cookies")
+async def logout(
+    response: Response,
+    access_token: Annotated[str | None, Cookie()] = None,
+    refresh_token: Annotated[str | None, Cookie()] = None,
+    cache: aioredis.Redis = Depends(get_cache),
+):
+    # the session ends on the server, so copies of its tokens stop working too (even an expired access token
+    # identifies the session to end)
+    for token, secret in (
+        (access_token, settings.JWT_ACCESS_SECRET_KEY),
+        (refresh_token, settings.JWT_REFRESH_SECRET_KEY),
+    ):
+        if not token:
+            continue
+        try:
+            payload = jwt.decode(
+                token, secret, algorithms=[settings.ENCRYPTION_ALGORITHM], options={"verify_exp": False}
+            )
+        except jwt.PyJWTError:
+            continue
+        if session_id := payload.get("sid"):
+            await end_session(cache, session_id)
+
     expires = datetime.utcnow() + timedelta(seconds=1)
-    response.set_cookie(
-        key="access_token",
-        value="",
-        secure=True,
-        httponly=True,
-        samesite="none",
-        expires=expires.strftime("%a, %d %b %Y %H:%M:%S GMT"),
-    )
-    response.set_cookie(
-        key="refresh_token",
-        value="",
-        secure=True,
-        httponly=True,
-        samesite="none",
-        expires=expires.strftime("%a, %d %b %Y %H:%M:%S GMT"),
-    )
-    # this doesn't work, must expire
-    # response.delete_cookie("access_token")
-    # response.delete_cookie("refresh_token")
+    for key in ("access_token", "refresh_token"):
+        response.set_cookie(
+            key=key,
+            value="",
+            secure=True,
+            httponly=True,
+            samesite="none",
+            expires=expires.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+        )
     return "Cookies removed"

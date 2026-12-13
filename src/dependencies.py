@@ -6,14 +6,36 @@ from fastapi import Cookie, Depends, HTTPException, WebSocket, WebSocketExceptio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.authentication.services import get_user_by_login_identifier
+from src.authentication.sessions import session_exists
 from src.config import settings
 from src.database import get_async_session, redis_pool
 from src.models import User
 
 
+async def get_cache() -> aioredis.Redis:
+    return aioredis.Redis(connection_pool=redis_pool)
+
+
+def get_session_id(access_token: str | None) -> str | None:
+    """Session id of an access token whose signature has already been verified (None for older tokens)."""
+    if not access_token:
+        return None
+    try:
+        payload = jwt.decode(
+            access_token,
+            settings.JWT_ACCESS_SECRET_KEY,
+            algorithms=[settings.ENCRYPTION_ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except jwt.PyJWTError:
+        return None
+    return payload.get("sid")
+
+
 async def get_current_user(
     access_token: Annotated[str | None, Cookie()],
     db_session: AsyncSession = Depends(get_async_session),
+    cache: aioredis.Redis = Depends(get_cache),
 ) -> User:
     try:
         payload = jwt.decode(access_token, settings.JWT_ACCESS_SECRET_KEY, algorithms=[settings.ENCRYPTION_ALGORITHM])
@@ -55,15 +77,16 @@ async def get_current_user(
     if payload.get("ver", 0) != user.session_version:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
 
+    # logged out (or otherwise ended) sessions stop working immediately, not when the token expires;
+    # tokens issued before server-side sessions carry no session id and stay valid until they expire
+    if (session_id := payload.get("sid")) and not await session_exists(cache, session_id):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
+
     return user
 
 
 async def get_cache_setting():
     return settings.REDIS_CACHE_ENABLED
-
-
-async def get_cache() -> aioredis.Redis:
-    return aioredis.Redis(connection_pool=redis_pool)
 
 
 def get_allowed_origins() -> set[str]:

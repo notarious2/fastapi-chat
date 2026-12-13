@@ -47,7 +47,6 @@ class GlobalSettings(BaseSettings):
     JWT_REFRESH_SECRET_KEY: str = DEVELOPMENT_SECRETS["JWT_REFRESH_SECRET_KEY"]
     ENCRYPTION_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
-    NEW_ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
     # admin
@@ -64,6 +63,8 @@ class GlobalSettings(BaseSettings):
     # websocket
     # user status
     SECONDS_TO_SEND_USER_STATUS: int = 60
+    # how often an open websocket checks that its login session has not ended (e.g. logout)
+    SECONDS_TO_CHECK_SESSION: int = 30
 
     # static files
     STATIC_HOST: str = "http://localhost:8001"

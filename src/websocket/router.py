@@ -9,13 +9,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
 from src.database import get_async_session, get_session_maker
-from src.dependencies import get_cache, get_cache_setting, get_current_user, verify_websocket_origin
+from src.dependencies import (
+    get_cache,
+    get_cache_setting,
+    get_current_user,
+    get_session_id,
+    verify_websocket_origin,
+)
 from src.models import User
 from src.websocket.exceptions import WebsocketTooManyRequests
 from src.websocket.handlers import socket_manager
 from src.websocket.rate_limiter import websocket_callback
 from src.websocket.services import (
     check_user_statuses,
+    close_when_session_ends,
     get_user_active_direct_chats,
     mark_user_as_offline,
     register_user_connection,
@@ -51,6 +58,7 @@ async def websocket_endpoint(
     await db_session.close()
 
     user_status_task: asyncio.Task | None = None
+    session_watch_task: asyncio.Task | None = None
     connection_counted = False
     try:
         # subscribe this websocket to the user's channel and to all of the user's chats
@@ -62,6 +70,9 @@ async def websocket_endpoint(
         user_status_task = asyncio.create_task(
             check_user_statuses(cache, socket_manager, current_user, chats, connection_id=connection_id)
         )
+        # closes this websocket when its login session ends (e.g. logout in another tab)
+        if session_id := get_session_id(websocket.cookies.get("access_token")):
+            session_watch_task = asyncio.create_task(close_when_session_ends(websocket, cache, session_id))
 
         while True:
             try:
@@ -115,8 +126,9 @@ async def websocket_endpoint(
         logger.exception(f"Websocket connection failed, detail: {excinfo}")
     finally:
         # always runs, whatever ended the connection
-        if user_status_task:
-            user_status_task.cancel()
+        for task in (user_status_task, session_watch_task):
+            if task:
+                task.cancel()
         await socket_manager.unregister_connection(websocket, user_guid=user_guid)
         # other tabs/devices of the user may still be connected (to any worker)
         if connection_counted and await unregister_user_connection(
