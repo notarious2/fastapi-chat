@@ -42,16 +42,20 @@ async def login_with_google(
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
 ):
+    if not settings.GOOGLE_CLIENT_ID:
+        logger.error("Google sign-in is refused: GOOGLE_CLIENT_ID is not configured")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Google sign-in is not available")
+
     google_access_token: str = google_login_schema.access_token
-    user_info: dict[str, str] | None = await verify_google_token(google_access_token)
+    user_info: dict | None = await verify_google_token(google_access_token)
 
     if not user_info:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not verify Google credentials")
 
     # email field is case insensitive, db holds only lower case representation
-    email: str = user_info.get("email", "").lower()
+    email: str = str(user_info.get("email", "")).lower()
     if not email:
-        HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email was not provided")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email was not provided")
 
     if not (user := await get_user_by_email(db_session, email=email)):
         user: User = await create_user_from_google_credentials(db_session, **user_info)

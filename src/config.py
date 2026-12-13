@@ -68,6 +68,10 @@ class GlobalSettings(BaseSettings):
     # static files
     STATIC_HOST: str = "http://localhost:8001"
 
+    # OAuth client id of the frontend's "Sign in with Google" (the frontend's VITE_GOOGLE_CLIENT_ID).
+    # Google sign-in is refused while it is not set: tokens are only accepted if issued to this client.
+    GOOGLE_CLIENT_ID: str | None = None
+
 
 class TestSettings(GlobalSettings):
     # unique per test process: parallel (xdist) workers must never share a schema, since each drops its own

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import secrets
 import string
 
@@ -7,8 +8,11 @@ from httpx import AsyncClient, Response
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.config import settings
 from src.models import User
 from src.utils import get_hashed_password, verify_password
+
+logger = logging.getLogger(__name__)
 
 
 # Authenticate user based on username/email and password
@@ -55,11 +59,13 @@ async def create_user_from_google_credentials(db_session: AsyncSession, **kwargs
     password = "".join(secrets.choice(alphabet) for _ in range(20))
     hashed_password = get_hashed_password(password)
 
+    # emails are stored in lower case, like at registration (lookups use the lower case form)
+    email: str = kwargs["email"].lower()
     user = User(
-        username=kwargs.get("email"),  # Using Google email as username
-        email=kwargs.get("email"),
-        first_name=kwargs.get("given_name"),
-        last_name=kwargs.get("family_name"),
+        username=email,  # Using Google email as username
+        email=email,
+        first_name=kwargs.get("given_name") or "",
+        last_name=kwargs.get("family_name") or "",
         user_image=kwargs.get("picture"),
         password=hashed_password,
     )
@@ -69,23 +75,55 @@ async def create_user_from_google_credentials(db_session: AsyncSession, **kwargs
     return user
 
 
-# https://stackoverflow.com/questions/16501895/how-do-i-get-user-profile-using-google-access-token
-# Verify the auth token received by client after google signin
-async def verify_google_token(google_access_token: str) -> dict[str, str] | None:
-    google_url = f"https://www.googleapis.com/oauth2/v3/userinfo?access_token={google_access_token}"
+GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
+GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
-    async with AsyncClient() as client:
-        response: Response = await client.get(google_url)
-        if response.status_code == status.HTTP_200_OK:
-            user_info: dict = response.json()
-        else:
+
+def _is_true(value) -> bool:
+    # tokeninfo returns "true"/"false" strings, userinfo returns booleans
+    return value is True or str(value).lower() == "true"
+
+
+async def verify_google_token(google_access_token: str) -> dict | None:
+    """
+    Returns the Google profile of the token's owner, or None if the token must not be trusted.
+
+    A valid Google access token alone proves nothing about this app: any website using "Sign in with Google"
+    receives tokens for its visitors and could replay them here to log in as them. So the token must have
+    been issued to this app's client (GOOGLE_CLIENT_ID), and the email must be verified by Google.
+    """
+    if not settings.GOOGLE_CLIENT_ID:
+        return None
+
+    async with AsyncClient(timeout=10) as client:
+        # the token travels in the request body/header, never in a URL (URLs end up in logs)
+        token_response: Response = await client.post(GOOGLE_TOKENINFO_URL, data={"access_token": google_access_token})
+        if token_response.status_code != status.HTTP_200_OK:
+            return None
+        token_info: dict = token_response.json()
+
+        if token_info.get("aud") != settings.GOOGLE_CLIENT_ID:
+            logger.warning("Google token issued to another client was rejected")
+            return None
+        if not token_info.get("email") or not _is_true(token_info.get("email_verified")):
             return None
 
-    # check that user_info contains email, given and family name
-    if {"email", "given_name", "family_name"}.issubset(set(user_info)):
-        return user_info
+        user_response: Response = await client.get(
+            GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {google_access_token}"}
+        )
+        if user_response.status_code != status.HTTP_200_OK:
+            return None
+        user_info: dict = user_response.json()
 
-    return None
+    # the profile must belong to the same Google account the token was checked for
+    if user_info.get("sub") != token_info.get("sub"):
+        return None
+    if str(user_info.get("email", "")).lower() != str(token_info["email"]).lower():
+        return None
+    if not _is_true(user_info.get("email_verified")):
+        return None
+
+    return user_info
 
 
 async def update_user_last_login(db_session: AsyncSession, *, user: User) -> None:
