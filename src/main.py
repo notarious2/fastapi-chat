@@ -1,4 +1,5 @@
 import logging
+import logging.config
 
 import redis.asyncio as aioredis
 import sentry_sdk
@@ -18,25 +19,16 @@ from src.dependencies import get_allowed_origins
 from src.routers import routers
 from src.websocket.handlers import socket_manager
 
-# from sentry_sdk.integrations.asyncpg import AsyncPGIntegration
-
 if not settings.ENVIRONMENT == "test":
     logging.config.dictConfig(LOGGING_CONFIG)
-    sentry_sdk.init(
-        dsn=settings.SENTRY_DSN,
-        environment=settings.ENVIRONMENT,
-        # integrations=[
-        #     AsyncPGIntegration(),
-        # ],
-        enable_tracing=True,
-        # Set traces_sample_rate to 1.0 to capture 100%
-        # of transactions for performance monitoring.
-        traces_sample_rate=1.0,
-        # Set profiles_sample_rate to 1.0 to profile 100%
-        # of sampled transactions.
-        # We recommend adjusting this value in production.
-        profiles_sample_rate=1.0,
-    )
+    if settings.SENTRY_DSN:
+        sentry_sdk.init(
+            dsn=settings.SENTRY_DSN,
+            environment=settings.ENVIRONMENT,
+            enable_tracing=True,
+            traces_sample_rate=settings.SENTRY_TRACES_SAMPLE_RATE,
+            profiles_sample_rate=settings.SENTRY_PROFILES_SAMPLE_RATE,
+        )
 
 logger = logging.getLogger(__name__)
 

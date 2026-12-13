@@ -10,3 +10,8 @@ coverage.xml
 .pytest_cache
 **/__pycache__
 .idea
+# secrets and local environments must never be copied into the image
+.env
+.env.*
+.venv
+.ruff_cache

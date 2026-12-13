@@ -27,8 +27,10 @@ class GlobalSettings(BaseSettings):
     # Logging
     LOG_LEVEL: int = logging.DEBUG
 
-    # Sentry
+    # Sentry: share of requests traced and profiled (1.0 traced every request)
     SENTRY_DSN: str = ""
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.1
+    SENTRY_PROFILES_SAMPLE_RATE: float = 0.1
 
     DB_USER: str = "postgres"
     DB_PASSWORD: str = "postgres"
@@ -138,7 +140,8 @@ def get_settings():
     elif env == "production":
         return ProductionSettings()
 
-    return GlobalSettings()
+    # a typo must not silently run with development defaults (DEBUG logging, development secrets)
+    raise ValueError(f"Unknown ENVIRONMENT {env!r}: use development, test or production")
 
 
 settings = get_settings()
@@ -160,6 +163,8 @@ LOGGING_CONFIG: dict = {
     },
     "loggers": {
         "": {"handlers": ["default"], "level": settings.LOG_LEVEL, "propagate": False},
+        # python-multipart logs every parsed part at DEBUG
+        "multipart": {"handlers": ["default"], "level": logging.INFO, "propagate": False},
         "uvicorn": {
             "handlers": ["default"],
             "level": logging.ERROR,

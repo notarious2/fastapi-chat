@@ -15,7 +15,7 @@ ENV \
     POETRY_NO_INTERACTION=1 \
     POETRY_VERSION=1.8.3
 
-EXPOSE 8000
+EXPOSE 8001
 
 WORKDIR /opt/chat
 
@@ -25,3 +25,7 @@ RUN poetry export --with test,lint --output requirements.txt
 RUN pip install --no-deps -r requirements.txt
 
 COPY . .
+
+# run as an unprivileged user (the app does not need root)
+RUN useradd --create-home --uid 1000 chat && chown -R chat:chat /opt/chat
+USER chat

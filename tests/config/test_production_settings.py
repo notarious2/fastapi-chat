@@ -51,3 +51,12 @@ def test_production_settings_reject_identical_jwt_secrets():
     secret = secrets.token_hex(32)
     with pytest.raises(ValidationError, match="must differ"):
         make_settings(JWT_ACCESS_SECRET_KEY=secret, JWT_REFRESH_SECRET_KEY=secret)
+
+
+def test_unknown_environment_fails_fast(monkeypatch):
+    from src.config import get_settings
+
+    monkeypatch.setenv("ENVIRONMENT", "prodution")
+
+    with pytest.raises(ValueError, match="Unknown ENVIRONMENT 'prodution'"):
+        get_settings()
