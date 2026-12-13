@@ -3,7 +3,18 @@ import os
 from random import randint
 
 import boto3
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Development-only secrets. They are public (committed to the repository), so production refuses to start with them.
+DEVELOPMENT_SECRETS = {
+    "JWT_ACCESS_SECRET_KEY": "9d9bc4d77ac3a6fce1869ec8222729d2",
+    "JWT_REFRESH_SECRET_KEY": "fdc5635260b464a0b8e12835800c9016",
+    "ADMIN_SECRET_KEY": "Hs9LGqARc909ceBUYDw2Fs0QaXOA3Ky4",
+}
+# previously committed values, rejected in production as well
+LEAKED_SECRETS = set(DEVELOPMENT_SECRETS.values()) | {"Hv9LGqARc473ceBUYDw1FR0QaXOA3Ky4"}
+MIN_SECRET_LENGTH = 32
 
 
 class GlobalSettings(BaseSettings):
@@ -29,15 +40,15 @@ class GlobalSettings(BaseSettings):
     DATABASE_URL: str | None = None
 
     # authentication related
-    JWT_ACCESS_SECRET_KEY: str = "9d9bc4d77ac3a6fce1869ec8222729d2"
-    JWT_REFRESH_SECRET_KEY: str = "fdc5635260b464a0b8e12835800c9016"
+    JWT_ACCESS_SECRET_KEY: str = DEVELOPMENT_SECRETS["JWT_ACCESS_SECRET_KEY"]
+    JWT_REFRESH_SECRET_KEY: str = DEVELOPMENT_SECRETS["JWT_REFRESH_SECRET_KEY"]
     ENCRYPTION_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     NEW_ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
     REFRESH_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
     # admin
-    ADMIN_SECRET_KEY: str = "Hv9LGqARc473ceBUYDw1FR0QaXOA3Ky4"
+    ADMIN_SECRET_KEY: str = DEVELOPMENT_SECRETS["ADMIN_SECRET_KEY"]
 
     # redis for caching
     REDIS_CACHE_ENABLED: bool = True
@@ -50,9 +61,6 @@ class GlobalSettings(BaseSettings):
     # websocket
     # user status
     SECONDS_TO_SEND_USER_STATUS: int = 60
-
-    # admin
-    ADMIN_SECRET_KEY: str = "Hs9LGqARc909ceBUYDw2Fs0QaXOA3Ky4"
 
     # static files
     STATIC_HOST: str = "http://localhost:8001"
@@ -72,7 +80,24 @@ class ProductionSettings(GlobalSettings):
     AWS_REGION_NAME: str
     AWS_IMAGES_BUCKET: str
 
+    # secrets have no defaults in production: they must be provided by the environment
+    JWT_ACCESS_SECRET_KEY: str
+    JWT_REFRESH_SECRET_KEY: str
+    ADMIN_SECRET_KEY: str
+
     LOG_LEVEL: int = logging.INFO
+
+    @model_validator(mode="after")
+    def reject_insecure_secrets(self) -> "ProductionSettings":
+        for name in DEVELOPMENT_SECRETS:
+            value: str = getattr(self, name)
+            if value in LEAKED_SECRETS:
+                raise ValueError(f"{name} uses a publicly known development value; set a new random secret")
+            if len(value) < MIN_SECRET_LENGTH:
+                raise ValueError(f"{name} must be at least {MIN_SECRET_LENGTH} characters long")
+        if self.JWT_ACCESS_SECRET_KEY == self.JWT_REFRESH_SECRET_KEY:
+            raise ValueError("JWT_ACCESS_SECRET_KEY and JWT_REFRESH_SECRET_KEY must differ")
+        return self
 
     @staticmethod
     def get_aws_client_for_image_upload():
