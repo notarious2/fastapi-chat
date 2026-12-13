@@ -81,8 +81,10 @@ async def mark_user_as_online(
         )
 
 
-async def get_message_by_guid(db_session: AsyncSession, *, message_guid: UUID) -> Message | None:
-    query = select(Message).where(and_(Message.guid == message_guid, Message.is_deleted.is_(False)))
+async def get_message_by_guid(db_session: AsyncSession, *, message_guid: UUID, chat_id: int) -> Message | None:
+    query = select(Message).where(
+        and_(Message.guid == message_guid, Message.chat_id == chat_id, Message.is_deleted.is_(False))
+    )
     result = await db_session.execute(query)
     message: Message | None = result.scalar_one_or_none()
 
@@ -142,10 +144,26 @@ async def get_user_active_direct_chats(db_session: AsyncSession, *, current_user
         return direct_chats_dict
 
 
-async def get_chat_id_by_guid(db_session: AsyncSession, *, chat_guid: UUID) -> int | None:
-    query = select(Chat.id).where(Chat.guid == chat_guid)
+async def get_user_chat_id_by_guid(db_session: AsyncSession, *, chat_guid: str | UUID, user: User) -> int | None:
+    """
+    Returns the id of an active chat with the given guid only if `user` is one of its participants.
+    This is the single place where websocket handlers resolve a client-supplied chat guid,
+    so a client can never subscribe to or write into a chat it does not belong to.
+    """
+    try:
+        chat_guid = UUID(str(chat_guid))
+    except ValueError:
+        return None
+
+    query = select(Chat.id).where(
+        and_(
+            Chat.guid == chat_guid,
+            Chat.is_deleted.is_(False),
+            Chat.users.contains(user),
+        )
+    )
     result = await db_session.execute(query)
-    chat_id: int | None = result.scalar_one_or_none()
+    chat_id: int | None = result.scalars().first()
 
     return chat_id
 

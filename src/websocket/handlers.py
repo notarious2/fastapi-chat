@@ -19,8 +19,8 @@ from src.websocket.schemas import (
     UserTypingSchema,
 )
 from src.websocket.services import (
-    get_chat_id_by_guid,
     get_message_by_guid,
+    get_user_chat_id_by_guid,
     mark_last_read_message,
     mark_user_as_online,
     send_new_chat_created_ws_message,
@@ -51,9 +51,9 @@ async def new_message_handler(
     chat_guid: str = str(message_schema.chat_guid)
 
     notify_friend_about_new_chat: bool = False
-    # newly created chat
+    # newly created chat: only chats the current user participates in can be joined
     if not chats or chat_guid not in chats:
-        chat_id: int | None = await get_chat_id_by_guid(db_session, chat_guid=chat_guid)
+        chat_id: int | None = await get_user_chat_id_by_guid(db_session, chat_guid=chat_guid, user=current_user)
         if chat_id:
             # this action modifies chats variable in websocket view
             chats[chat_guid] = chat_id
@@ -131,12 +131,6 @@ async def message_read_handler(
 ):
     message_read_schema = MessageReadSchema(**incoming_message)
 
-    message_guid = str(message_read_schema.message_guid)
-    message: Message | None = await get_message_by_guid(db_session, message_guid=message_guid)
-    if not message:
-        await socket_manager.send_error(
-            f"[read_status] Message with provided guid [{message_guid}] does not exist", websocket
-        )
     chat_guid = str(message_read_schema.chat_guid)
     if chat_guid not in chats:
         await socket_manager.send_error(
@@ -144,6 +138,15 @@ async def message_read_handler(
         )
         return
     chat_id = chats.get(chat_guid)
+
+    # the message must belong to the chat, otherwise a guid from another chat could move the read pointer
+    message_guid = str(message_read_schema.message_guid)
+    message: Message | None = await get_message_by_guid(db_session, message_guid=message_guid, chat_id=chat_id)
+    if not message:
+        await socket_manager.send_error(
+            f"[read_status] Message with provided guid [{message_guid}] does not exist", websocket
+        )
+        return
 
     # Mark message read for own user, if none is returned, message is already read
     read_status: ReadStatus | None = await mark_last_read_message(
@@ -177,9 +180,6 @@ async def user_typing_handler(
     cache: aioredis.Redis,
     **kwargs,
 ):
-    # TODO: Rate limit
-    # TODO: Validate chat_guid and user_guid
-
     user_typing_schema = UserTypingSchema(**incoming_message)
     chat_guid: str = str(user_typing_schema.chat_guid)
     if chat_guid not in chats:
@@ -192,6 +192,8 @@ async def user_typing_handler(
         cache=cache, current_user=current_user, socket_manager=socket_manager, chat_guid=chat_guid
     )
 
+    # never trust the client-supplied user_guid: typing is always attributed to the authenticated user
+    user_typing_schema.user_guid = current_user.guid
     outgoing_message: dict = user_typing_schema.model_dump_json()
     await socket_manager.broadcast_to_chat(chat_guid, outgoing_message)
 
@@ -199,6 +201,7 @@ async def user_typing_handler(
 @socket_manager.handler("add_user_to_chat")
 async def add_user_to_chat_handler(
     websocket: WebSocket,
+    db_session: AsyncSession,
     incoming_message: dict,
     chats: dict,
     current_user: User,
@@ -206,14 +209,19 @@ async def add_user_to_chat_handler(
     **kwargs,
 ):
     """
-    `add_user_to_chat` type is only received by non-initiator user active websockets
-    it subscribes the user to the newly created chat and marks non-initiator user
-    as active since he/she has an active websocket connection that received this message
+    `add_user_to_chat` is sent by a non-initiator's websocket after it received `new_chat_created`.
+    It subscribes this websocket to the newly created chat. The chat id is always resolved on the server
+    (the client-supplied `chat_id` is ignored) and only if the current user participates in the chat.
     """
     add_user_to_chat_schema = AddUserToChatSchema(**incoming_message)
+    chat_guid = str(add_user_to_chat_schema.chat_guid)
 
-    chat_guid = add_user_to_chat_schema.chat_guid
-    chat_id = add_user_to_chat_schema.chat_id
+    chat_id: int | None = await get_user_chat_id_by_guid(db_session, chat_guid=chat_guid, user=current_user)
+    if not chat_id:
+        await socket_manager.send_error(
+            f"[add_user_to_chat] Chat with provided guid [{chat_guid}] does not exist", websocket
+        )
+        return
 
     await socket_manager.add_user_to_chat(chat_guid=chat_guid, websocket=websocket)
     # modify chats variable in websocket view
@@ -238,7 +246,7 @@ async def chat_deleted_handler(
     """
 
     notify_chat_removed_schema = NotifyChatRemovedSchema(**incoming_message)
-    chat_guid = notify_chat_removed_schema.chat_guid
+    chat_guid = str(notify_chat_removed_schema.chat_guid)
     if chat_guid not in chats:
         await socket_manager.send_error(
             f"[chat_deleted] Chat with provided guid [{chat_guid}] does not exist", websocket

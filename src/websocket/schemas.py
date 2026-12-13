@@ -1,14 +1,15 @@
 from datetime import datetime
 
-from pydantic import UUID4, BaseModel
+from pydantic import UUID4, BaseModel, Field
 
-# TODO: Add data validation
+# matches the length of the Message.content column
+MESSAGE_MAX_LENGTH = 5000
 
 
 class ReceiveMessageSchema(BaseModel):
-    user_guid: UUID4
+    user_guid: UUID4 | None = None  # ignored: the sender is always the authenticated user
     chat_guid: UUID4
-    content: str
+    content: str = Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)
 
 
 class SendMessageSchema(BaseModel):
@@ -30,7 +31,7 @@ class MessageReadSchema(BaseModel):
 class UserTypingSchema(BaseModel):
     type: str
     chat_guid: UUID4
-    user_guid: UUID4
+    user_guid: UUID4 | None = None  # overwritten with the authenticated user's guid
 
 
 class NewChatCreated(BaseModel):
@@ -45,10 +46,10 @@ class NewChatCreated(BaseModel):
 
 
 class AddUserToChatSchema(BaseModel):
-    chat_guid: str  # used for websocket communication
-    chat_id: int
+    chat_guid: UUID4
+    chat_id: int | None = None  # ignored: the chat id is always resolved on the server
 
 
 class NotifyChatRemovedSchema(BaseModel):
     type: str = "chat_deleted"
-    chat_guid: str
+    chat_guid: UUID4
