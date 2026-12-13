@@ -1,6 +1,6 @@
 import logging
 import os
-from random import randint
+from uuid import uuid4
 
 import boto3
 from pydantic import model_validator
@@ -67,7 +67,8 @@ class GlobalSettings(BaseSettings):
 
 
 class TestSettings(GlobalSettings):
-    DB_SCHEMA: str = f"test_{randint(1, 100)}"
+    # unique per test process: parallel (xdist) workers must never share a schema, since each drops its own
+    DB_SCHEMA: str = f"test_{uuid4().hex[:16]}"
 
 
 class DevelopmentSettings(GlobalSettings):
