@@ -17,6 +17,7 @@ from src.chat.schemas import (
 )
 from src.chat.services import (
     create_direct_chat,
+    delete_chat,
     direct_chat_exists,
     get_active_message_by_guid_and_chat,
     get_chat_by_guid,
@@ -32,7 +33,14 @@ from src.config import settings
 from src.database import get_async_session
 from src.dependencies import get_cache, get_cache_setting, get_current_user
 from src.models import Chat, Message, User
-from src.utils import clear_cache_for_get_direct_chats
+from src.utils import (
+    clear_cache_for_get_direct_chats,
+    clear_cache_for_get_messages,
+    get_direct_chats_cache_key,
+    get_messages_cache_key,
+)
+
+MAX_MESSAGES_PAGE_SIZE = 200
 
 chat_router = APIRouter(tags=["Chat Management"])
 
@@ -93,12 +101,11 @@ async def get_user_messages_in_chat(
     # determine the number of unread messages
     unread_messages_count: int = await get_unread_messages_count(db_session, user_id=current_user.id, chat=chat)
 
-    # get larger of provided messages size or unread messages
-    size: int = max(size, unread_messages_count)
+    # enough messages to reach the earliest unread one, but never more than one page allows
+    size: int = min(max(size, unread_messages_count), MAX_MESSAGES_PAGE_SIZE)
 
-    # the response depends on the requesting user (read status), so the cache key is per user;
-    # it still matches the `messages_{chat_guid}_*` pattern used for invalidation
-    cache_key: str = f"messages_{chat_guid}_{current_user.guid}_{size}"
+    # the response depends on the requesting user (read status), so the cache key is per user
+    cache_key: str = await get_messages_cache_key(cache, chat_guid=chat_guid, user_guid=current_user.guid, size=size)
 
     if cache_enabled:
         # return cached chat messages if key exists
@@ -132,7 +139,7 @@ async def get_user_chats_view(
     cache_enabled: bool = Depends(get_cache_setting),
 ):
     # return cached direct chats if key exists
-    cache_key = f"direct_chats_{current_user.guid}"
+    cache_key = get_direct_chats_cache_key(current_user.guid)
     if cached_direct_chats := await cache.get(cache_key):
         logger.info("Cache: Chats")
         return json.loads(cached_direct_chats)
@@ -170,12 +177,12 @@ async def delete_direct_chat_view(
     if not chat or current_user not in chat.users:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat with provided guid is not found")
 
-    await db_session.delete(chat)
-    await db_session.commit()
+    await delete_chat(db_session, chat=chat)
 
     if cache_enabled:
         for user in chat.users:
             await clear_cache_for_get_direct_chats(cache=cache, user=user)
+        await clear_cache_for_get_messages(cache=cache, chat_guid=chat_guid)
 
 
 @chat_router.get(
@@ -205,6 +212,6 @@ async def get_older_messages(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message with provided guid is not found")
 
     old_messages, has_more_messages = await get_older_chat_messages(
-        db_session, chat=chat, user_id=current_user.id, created_at=message.created_at, limit=limit
+        db_session, chat=chat, user_id=current_user.id, before=message, limit=limit
     )
     return GetOldMessagesSchema(messages=old_messages, has_more_messages=has_more_messages)

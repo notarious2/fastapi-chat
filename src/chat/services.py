@@ -1,13 +1,12 @@
 import logging
-from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
 from src.chat.schemas import GetDirectChatSchema, GetMessageSchema
-from src.models import Chat, ChatType, Message, ReadStatus, User
+from src.models import Chat, ChatType, Message, ReadStatus, User, chat_participant
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +52,8 @@ async def get_chat_by_guid(db_session: AsyncSession, *, chat_guid: UUID) -> Chat
     query = (
         select(Chat)
         .where(Chat.guid == chat_guid)
-        .options(selectinload(Chat.messages), selectinload(Chat.users), selectinload(Chat.read_statuses))
+        # never the messages: a chat's whole history must not be loaded to answer one request
+        .options(selectinload(Chat.users), selectinload(Chat.read_statuses))
     )
     result = await db_session.execute(query)
     chat: Chat | None = result.scalar_one_or_none()
@@ -174,13 +174,23 @@ def get_read_pointers(chat: Chat, *, user_id: int) -> tuple[int, int]:
     return my_last_read_message_id, other_user_last_read_message_id
 
 
+async def delete_chat(db_session: AsyncSession, *, chat: Chat) -> None:
+    """Deletes a chat with its messages, read statuses and participants in one transaction, set-based."""
+    await db_session.execute(delete(Message).where(Message.chat_id == chat.id))
+    await db_session.execute(delete(ReadStatus).where(ReadStatus.chat_id == chat.id))
+    await db_session.execute(delete(chat_participant).where(chat_participant.c.chat_id == chat.id))
+    await db_session.execute(delete(Chat).where(Chat.id == chat.id))
+    await db_session.commit()
+
+
 async def get_chat_messages(
     db_session: AsyncSession, *, user_id: int, chat: Chat, size: int
 ) -> tuple[list[Chat], bool, Message | None]:
     query = (
         select(Message)
         .where(and_(Message.chat_id == chat.id, Message.is_deleted.is_(False)))
-        .order_by(Message.created_at.desc())
+        # id breaks ties between messages with the same timestamp, so pages never skip or repeat one
+        .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(size + 1)
         .options(selectinload(Message.user), selectinload(Message.chat))
     )
@@ -232,7 +242,7 @@ async def get_older_chat_messages(
     chat: Chat,
     user_id: int,
     limit: int = 10,
-    created_at: datetime,
+    before: Message,
 ) -> tuple[list[Message], bool]:
     query = (
         select(Message)
@@ -240,10 +250,11 @@ async def get_older_chat_messages(
             and_(
                 Message.chat_id == chat.id,
                 Message.is_deleted.is_(False),
-                Message.created_at < created_at,
+                # strictly older than the cursor message in (created_at, id) order
+                tuple_(Message.created_at, Message.id) < tuple_(before.created_at, before.id),
             )
         )
-        .order_by(Message.created_at.desc())
+        .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(limit + 1)  # Fetch limit + 1 messages
         .options(selectinload(Message.user), selectinload(Message.chat))
     )

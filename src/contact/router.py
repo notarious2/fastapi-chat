@@ -11,6 +11,7 @@ from src.contact.services import get_all_users
 from src.database import get_async_session
 from src.dependencies import get_cache, get_cache_setting, get_current_user
 from src.models import User
+from src.utils import get_all_users_cache_key
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +25,7 @@ async def get_contacts_view(
     cache: aioredis.Redis = Depends(get_cache),
     cache_enabled: bool = Depends(get_cache_setting),
 ):
-    # versioned key: responses cached before emails were removed are not served again;
-    # it still ends with "all_users", which clear_cache_for_all_users matches
-    cache_key = f"v2_{current_user.guid}_all_users"
+    cache_key = await get_all_users_cache_key(cache, user_guid=current_user.guid)
 
     if cache_enabled:
         # return cached users list if key exists

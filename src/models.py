@@ -32,6 +32,8 @@ chat_participant = Table(
     metadata,
     Column("user_id", ForeignKey("user.id"), primary_key=True),
     Column("chat_id", ForeignKey("chat.id"), primary_key=True),
+    # the primary key (user_id, chat_id) cannot serve lookups by chat
+    Index("idx_chat_participant_on_chat_id", "chat_id", postgresql_concurrently=True),
 )
 
 
@@ -124,6 +126,10 @@ class Message(BaseModel):
         Index("idx_message_on_chat_id", "chat_id", postgresql_concurrently=True),
         Index("idx_message_on_user_id", "user_id", postgresql_concurrently=True),
         Index("idx_message_on_user_id_chat_id", "chat_id", "user_id", postgresql_concurrently=True),
+        # message pages of a chat, newest first (see get_chat_messages, get_older_chat_messages)
+        Index("idx_message_on_chat_id_created_at_id", "chat_id", "created_at", "id", postgresql_concurrently=True),
+        # messages looked up by guid (read receipts, paging cursor)
+        Index("idx_message_on_guid", "guid", postgresql_concurrently=True),
     )
 
 
