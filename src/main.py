@@ -12,6 +12,7 @@ from sqladmin import Admin
 from src.admin.admin import admin_models
 from src.admin.authentication_backend import authentication_backend
 from src.config import LOGGING_CONFIG, settings
+from src.csrf import CrossSiteRequestMiddleware
 from src.database import engine, redis_pool
 from src.dependencies import get_allowed_origins
 from src.routers import routers
@@ -51,6 +52,9 @@ for router in routers:
 
 allowed_origins = sorted(get_allowed_origins())
 
+
+# CSRF protection; added before CORS so that CORS (the outer middleware) still answers preflight requests
+app.add_middleware(CrossSiteRequestMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
