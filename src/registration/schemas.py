@@ -13,7 +13,8 @@ class UserRegisterSchema:
         password: str = Form(min_length=6, max_length=128),
         first_name: str = Form(max_length=150),
         last_name: str = Form(max_length=150),
-        uploaded_image: UploadFile = File(None, media_type="image/jpeg"),
+        # validated by content (JPEG, PNG or WebP, at most 5 MB) in the endpoint
+        uploaded_image: UploadFile | None = File(None),
     ):
         self.email = email
         self.username = username
