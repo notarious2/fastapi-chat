@@ -22,6 +22,7 @@ from src.chat.services import (
     get_active_message_by_guid_and_chat,
     get_chat_by_guid,
     get_chat_messages,
+    get_direct_chat_by_users,
     get_new_messages_per_chat,
     get_older_chat_messages,
     get_unread_messages_count,
@@ -70,7 +71,13 @@ async def create_direct_chat_view(
     # requests (double click, both users at once) cannot both create a chat
     await lock_direct_chat_creation(db_session, first_user=current_user, second_user=recipient_user)
 
-    if await direct_chat_exists(db_session, current_user=current_user, recipient_user=recipient_user):
+    if create_direct_chat_schema.reuse_existing:
+        existing_chat = await get_direct_chat_by_users(
+            db_session, initiator_user=current_user, recipient_user=recipient_user
+        )
+        if existing_chat:
+            return existing_chat
+    elif await direct_chat_exists(db_session, current_user=current_user, recipient_user=recipient_user):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=f"Chat with recipient user exists [{recipient_user_guid}]"
         )

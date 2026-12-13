@@ -13,6 +13,7 @@ class ChatSchema(BaseModel):
 
 class CreateDirectChatSchema(BaseModel):
     recipient_user_guid: UUID4
+    reuse_existing: bool = False
 
 
 class UserSchema(BaseModel):

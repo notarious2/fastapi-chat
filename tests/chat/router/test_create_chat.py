@@ -184,3 +184,12 @@ async def test_chat_is_not_created_when_creating_read_statuses_fails(
 
     mocker.stopall()
     assert await count_direct_chats(db_session) == 0
+
+
+async def test_create_chat_can_reuse_existing_chat_after_a_retried_request(authenticated_bob_client, emily_user):
+    data = {"recipient_user_guid": str(emily_user.guid), "reuse_existing": True}
+    first = await authenticated_bob_client.post("/chat/direct/", json=data)
+    retry = await authenticated_bob_client.post("/chat/direct/", json=data)
+    assert first.status_code == retry.status_code == 200
+    assert first.json()["guid"] == retry.json()["guid"]
+    assert first.json()["users"] == retry.json()["users"]

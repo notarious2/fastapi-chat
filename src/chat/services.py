@@ -36,10 +36,15 @@ async def create_direct_chat(db_session: AsyncSession, *, initiator_user: User, 
 async def get_direct_chat_by_users(
     db_session: AsyncSession, *, initiator_user: User, recipient_user: User
 ) -> Chat | None:
-    query = select(Chat).where(
-        and_(
-            Chat.chat_type == ChatType.DIRECT, Chat.users.contains(initiator_user), Chat.users.contains(recipient_user)
+    query = (
+        select(Chat)
+        .where(
+            Chat.chat_type == ChatType.DIRECT,
+            Chat.is_deleted.is_(False),
+            Chat.users.contains(initiator_user),
+            Chat.users.contains(recipient_user),
         )
+        .options(selectinload(Chat.users))
     )
 
     result = await db_session.execute(query)
