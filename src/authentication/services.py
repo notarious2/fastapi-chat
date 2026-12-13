@@ -4,8 +4,9 @@ import secrets
 
 from fastapi import status
 from httpx import AsyncClient, Response
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
 from src.config import settings
 from src.models import User
@@ -136,6 +137,11 @@ async def verify_google_token(google_access_token: str) -> dict | None:
     return user_info
 
 
-async def update_user_last_login(db_session: AsyncSession, *, user: User) -> None:
-    user.last_login = func.now()
-    await db_session.commit()
+async def update_user_last_login(session_maker: sessionmaker, *, user_id: int) -> None:
+    """
+    Runs as a background task after the response, so it opens its own session: the request's session is
+    already closed by then (FastAPI ends dependencies with yield before background tasks).
+    """
+    async with session_maker() as db_session:
+        await db_session.execute(update(User).where(User.id == user_id).values(last_login=func.now()))
+        await db_session.commit()

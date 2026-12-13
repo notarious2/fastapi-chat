@@ -5,8 +5,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi_limiter.depends import RateLimiter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
-from src.database import get_async_session
+from src.database import get_async_session, get_session_maker
 from src.dependencies import get_cache
 from src.models import User
 from src.registration.schemas import UserRegisterSchema
@@ -39,6 +40,7 @@ account_router = APIRouter(tags=["Account Management"])
 async def register_user(
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
+    session_maker: sessionmaker = Depends(get_session_maker),
     cache: aioredis.Redis = Depends(get_cache),
     user_schema: UserRegisterSchema = Depends(UserRegisterSchema),
 ):
@@ -70,7 +72,7 @@ async def register_user(
     # background_task is executed after the response is sent to the client.
     # this allows to save an image without affecting the user experience.
     if profile_image:
-        image_saver = ImageSaver(db_session, user=user)
+        image_saver = ImageSaver(session_maker, user=user)
         background_tasks.add_task(image_saver.save_user_image, user, profile_image)
 
     # clear cache for all users

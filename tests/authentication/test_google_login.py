@@ -195,12 +195,12 @@ async def test_later_google_sign_ins_keep_existing_sessions(
 
 async def test_tokens_issued_before_session_versions_still_work(async_client: AsyncClient, bob_user: User):
     """Tokens without a "ver" claim (issued before this change) belong to session version 0."""
-    from jose import jwt
+    import jwt
 
     legacy_token = jwt.encode(
         {"exp": datetime.utcnow() + timedelta(minutes=5), "sub": bob_user.email},
         settings.JWT_ACCESS_SECRET_KEY,
-        settings.ENCRYPTION_ALGORITHM,
+        algorithm=settings.ENCRYPTION_ALGORITHM,
     )
 
     response = await async_client.get("/chats/direct/", cookies={"access_token": legacy_token})

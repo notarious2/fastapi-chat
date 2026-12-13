@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, 
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi_limiter.depends import RateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
 from src.authentication.schemas import GoogleLoginSchema, UserLoginResponseSchema
 from src.authentication.services import (
@@ -22,7 +23,7 @@ from src.authentication.services import (
 from src.authentication.sessions import create_session, end_all_sessions, end_session, rotate_refresh_token
 from src.authentication.utils import create_access_token, create_refresh_token
 from src.config import settings
-from src.database import get_async_session
+from src.database import get_async_session, get_session_maker
 from src.dependencies import get_cache
 from src.models import User
 
@@ -65,6 +66,7 @@ async def login_with_google(
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
     cache: aioredis.Redis = Depends(get_cache),
+    session_maker: sessionmaker = Depends(get_session_maker),
 ):
     if not settings.GOOGLE_CLIENT_ID:
         logger.error("Google sign-in is refused: GOOGLE_CLIENT_ID is not configured")
@@ -92,7 +94,7 @@ async def login_with_google(
             await claim_account_for_google(db_session, user=user)
             await end_all_sessions(cache, user=user)
         # update last login for existing user
-        background_tasks.add_task(update_user_last_login, db_session, user=user)
+        background_tasks.add_task(update_user_last_login, session_maker, user_id=user.id)
 
     # Send access and refresh tokens in HTTP only cookies
     await start_session(response, cache, user=user, login_identifier=email)
@@ -114,6 +116,7 @@ async def login(
     background_tasks: BackgroundTasks,
     db_session: AsyncSession = Depends(get_async_session),
     cache: aioredis.Redis = Depends(get_cache),
+    session_maker: sessionmaker = Depends(get_session_maker),
     form_data: OAuth2PasswordRequestForm = Depends(),
 ):
     login_identifier, password = form_data.username.lower(), form_data.password
@@ -131,7 +134,7 @@ async def login(
     await start_session(response, cache, user=user, login_identifier=login_identifier)
 
     # update last login date
-    background_tasks.add_task(update_user_last_login, db_session, user=user)
+    background_tasks.add_task(update_user_last_login, session_maker, user_id=user.id)
 
     login_response = UserLoginResponseSchema.model_validate(user)
     return login_response

@@ -19,7 +19,6 @@ sqlalchemy = "^2.0.20"
 pydantic-settings = "^2.0.3"
 redis = "<5.0.0"
 asyncpg = "^0.28.0"
-python-jose = {extras = ["cryptography"], version = "^3.3.0"}
 passlib = {extras = ["bcrypt"], version = "^1.7.4"}
 httpx = "^0.25.0"
 pyjwt = "^2.8.0"

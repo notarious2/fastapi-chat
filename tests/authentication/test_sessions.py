@@ -2,10 +2,10 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import jwt
 import pytest
 from fastapi import status
 from httpx import AsyncClient
-from jose import jwt
 from pytest_mock.plugin import MockerFixture
 
 from src.authentication.sessions import REFRESH_GRACE_SECONDS
@@ -34,7 +34,7 @@ async def refresh(client: AsyncClient, refresh_token: str):
 
 
 def claims(token: str, secret: str) -> dict:
-    return jwt.get_unverified_claims(token)
+    return jwt.decode(token, options={"verify_signature": False})
 
 
 async def test_login_tokens_belong_to_a_session(async_client: AsyncClient, bob_user: User):

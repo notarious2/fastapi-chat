@@ -5,8 +5,9 @@ from io import BytesIO
 
 from fastapi import HTTPException, UploadFile, status
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import sessionmaker
 
 from src.config import settings
 from src.models import User
@@ -103,9 +104,20 @@ async def create_user(db_session: AsyncSession, *, user_schema: UserRegisterSche
 
 
 class ImageSaver:
-    def __init__(self, db_session: AsyncSession, *, user: User):
-        self.db_session: AsyncSession = db_session
+    """
+    Saves a profile image in a background task after the response. It opens its own database session: the
+    request's session is already closed by then (FastAPI ends dependencies with yield before background tasks).
+    """
+
+    def __init__(self, session_maker: sessionmaker, *, user: User):
+        self.session_maker: sessionmaker = session_maker
         self.user: User = user
+
+    async def _store_image_url(self, user: User, image_url: str) -> None:
+        async with self.session_maker() as db_session:
+            await db_session.execute(update(User).where(User.id == user.id).values(user_image=image_url))
+            await db_session.commit()
+        user.user_image = image_url
 
     async def save_user_image(self, user: User, image: ProfileImage) -> str | None:
         # the file name never contains user input: the user's guid and the extension of the detected format
@@ -136,8 +148,7 @@ class ImageSaver:
         image_url = file_path.replace("src/", "/")
 
         # Update user information with the image URL and commit to the database
-        user.user_image = image_url
-        await self.db_session.commit()
+        await self._store_image_url(user, image_url)
 
         return image_url
 
@@ -168,8 +179,7 @@ class ImageSaver:
             image_url: str = f"https://{aws_bucket}.s3.amazonaws.com/{filename}"
 
             # Update user information with the image URL and commit to the database
-            user.user_image = image_url
-            await self.db_session.commit()
+            await self._store_image_url(user, image_url)
 
             return image_url
 

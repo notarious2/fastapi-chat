@@ -112,10 +112,15 @@ async def test_saved_image_name_contains_no_user_input(
     mocker.patch("src.registration.services.settings.ENVIRONMENT", "development")
     bob_user.username = "../../etc/evil"  # a legacy username from before validation
 
-    image_url = await ImageSaver(db_session, user=bob_user).save_user_image(
+    from tests.conftest import async_session_maker
+
+    image_url = await ImageSaver(async_session_maker, user=bob_user).save_user_image(
         bob_user, ProfileImage(data=image_bytes("PNG"), format="PNG")
     )
 
     assert image_url == f"/static/images/profile/{bob_user.guid}.png"
     assert (tmp_path / "src/static/images/profile" / f"{bob_user.guid}.png").is_file()
     assert [path.name for path in (tmp_path / "src/static/images/profile").iterdir()] == [f"{bob_user.guid}.png"]
+    # stored with the background task's own session
+    await db_session.refresh(bob_user)
+    assert bob_user.user_image == image_url

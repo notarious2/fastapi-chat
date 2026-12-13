@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Any
 
-from jose import jwt
+import jwt
 
 from src.config import settings
 
@@ -18,7 +18,7 @@ def create_access_token(
     to_encode = {"exp": expires_delta, "sub": str(subject), "ver": session_version}
     if session_id:
         to_encode["sid"] = session_id  # server-side session (see src.authentication.sessions)
-    encoded_jwt = jwt.encode(to_encode, settings.JWT_ACCESS_SECRET_KEY, settings.ENCRYPTION_ALGORITHM)
+    encoded_jwt = jwt.encode(to_encode, settings.JWT_ACCESS_SECRET_KEY, algorithm=settings.ENCRYPTION_ALGORITHM)
     return encoded_jwt
 
 
@@ -40,5 +40,5 @@ def create_refresh_token(
         to_encode["sid"] = session_id
     if refresh_token_id:
         to_encode["jti"] = refresh_token_id  # rotated on every refresh
-    encoded_jwt = jwt.encode(to_encode, settings.JWT_REFRESH_SECRET_KEY, settings.ENCRYPTION_ALGORITHM)
+    encoded_jwt = jwt.encode(to_encode, settings.JWT_REFRESH_SECRET_KEY, algorithm=settings.ENCRYPTION_ALGORITHM)
     return encoded_jwt

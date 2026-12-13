@@ -114,3 +114,14 @@ async def test_user_login_succeeds_given_username(async_client: AsyncClient, bob
 
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["user_guid"] == str(bob_user.guid)
+
+
+async def test_login_records_last_login(db_session: AsyncSession, async_client: AsyncClient, bob_user: User):
+    """last_login is written by a background task with its own session (the request's is closed by then)."""
+    assert bob_user.last_login is None
+
+    response = await async_client.post("/login/", data={"username": bob_user.username, "password": "password"})
+    assert response.status_code == status.HTTP_200_OK
+
+    await db_session.refresh(bob_user)
+    assert bob_user.last_login is not None
