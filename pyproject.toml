@@ -4,6 +4,8 @@ version = "0.1.0"
 description = ""
 authors = ["Bekzod Mirahmedov <notarious2@gmail.com>"]
 readme = "README.md"
+# dependencies only: this is an application, not an installable package
+package-mode = false
 
 
 [tool.poetry.dependencies]
