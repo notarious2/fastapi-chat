@@ -52,7 +52,7 @@ async def test_register_fails_given_image_larger_than_limit(db_session: AsyncSes
 
     response = await async_client.post(URL, data=registration_data(), files=files)
 
-    assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
     assert not await user_exists(db_session, "new1@example.com")
 
 
@@ -83,7 +83,7 @@ async def test_register_fails_given_decompression_bomb(db_session: AsyncSession,
 
     response = await async_client.post(URL, data=registration_data(), files=files)
 
-    assert response.status_code == status.HTTP_413_REQUEST_ENTITY_TOO_LARGE
+    assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE
     assert not await user_exists(db_session, "new1@example.com")
 
 

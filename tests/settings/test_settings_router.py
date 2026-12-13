@@ -21,5 +21,5 @@ async def test_set_user_theme_fails_given_theme_does_not_exist(
 ):
     response: Response = await authenticated_bob_client.post("/user/settings/theme/", json={"theme": "Unknown"})
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert response.json()["detail"][0]["msg"] == "Input should be 'teal' or 'midnight'"

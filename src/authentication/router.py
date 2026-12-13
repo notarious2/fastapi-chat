@@ -6,7 +6,6 @@ import jwt
 import redis.asyncio as aioredis
 from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
-from fastapi_limiter.depends import RateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
@@ -26,6 +25,7 @@ from src.config import settings
 from src.database import get_async_session, get_session_maker
 from src.dependencies import get_cache
 from src.models import User
+from src.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
 

@@ -5,8 +5,7 @@ from uuid import uuid4
 
 import pytest
 from asgi_lifespan import LifespanManager
-from fastapi.testclient import TestClient
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -59,9 +58,6 @@ async def clear_tables(db_session: AsyncSession):
     await db_session.commit()
 
 
-client = TestClient(app)
-
-
 @pytest.fixture(scope="session")
 def event_loop(request):
     """Create an instance of the default event loop for each test case."""
@@ -79,7 +75,8 @@ async def async_client() -> AsyncGenerator[AsyncClient, None]:
         # rate limits are counted per client address (X-Forwarded-For first): a unique address per test keeps
         # limits from carrying over between tests, test runs and parallel test workers sharing one Redis
         headers = {"X-Forwarded-For": f"test-{uuid4()}"}
-        async with AsyncClient(app=app, base_url="http://test", headers=headers) as async_client:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test", headers=headers) as async_client:
             yield async_client
 
 

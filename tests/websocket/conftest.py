@@ -3,7 +3,6 @@ from typing import AsyncGenerator, Callable
 
 import pytest
 import redis.asyncio as aioredis
-from fastapi_limiter import FastAPILimiter
 
 from src.authentication.utils import create_access_token
 from src.database import redis_pool
@@ -20,7 +19,6 @@ async def websocket_redis() -> AsyncGenerator[aioredis.Redis, None]:
     # keys written by the app are scoped by random guids (and expire), so tests and parallel
     # test workers sharing one Redis do not interfere; nothing is deleted globally
     redis = aioredis.Redis(connection_pool=redis_pool)
-    await FastAPILimiter.init(redis)
     yield redis
 
 

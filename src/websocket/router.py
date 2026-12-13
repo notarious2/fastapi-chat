@@ -4,7 +4,6 @@ from json.decoder import JSONDecodeError
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
-from fastapi_limiter.depends import WebSocketRateLimiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 
@@ -17,9 +16,9 @@ from src.dependencies import (
     verify_websocket_origin,
 )
 from src.models import User
+from src.rate_limit import WebSocketRateLimiter
 from src.websocket.exceptions import WebsocketTooManyRequests
 from src.websocket.handlers import socket_manager
-from src.websocket.rate_limiter import websocket_callback
 from src.websocket.services import (
     check_user_statuses,
     close_when_session_ends,
@@ -47,7 +46,7 @@ async def websocket_endpoint(
 ):
     await socket_manager.connect_socket(websocket=websocket)
     logger.info("Websocket connection is established")
-    ratelimit = WebSocketRateLimiter(times=50, seconds=10, callback=websocket_callback)
+    ratelimit = WebSocketRateLimiter(times=50, seconds=10)
     user_guid = str(current_user.guid)
 
     # guid/id pairs of the user's chats, to easily get chat_id based on chat_guid later;

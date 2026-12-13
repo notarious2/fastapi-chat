@@ -2,7 +2,6 @@ import logging
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from fastapi_limiter.depends import RateLimiter
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
@@ -10,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from src.database import get_async_session, get_session_maker
 from src.dependencies import get_cache
 from src.models import User
+from src.rate_limit import RateLimiter
 from src.registration.schemas import UserRegisterSchema
 from src.registration.services import (
     ImageSaver,

@@ -48,7 +48,7 @@ async def test_register_fails_given_invalid_email(async_client: AsyncClient):
 
     response = await async_client.post(url, data=payload)
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert "value is not a valid email address" in response.json()["detail"][0]["msg"]
 
 
@@ -100,6 +100,6 @@ async def test_register_fails_given_invalid_username(
 
     response = await async_client.post("/register/", data=payload)
 
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     result = await db_session.execute(select(User).where(User.email == "new@example.com"))
     assert result.scalar_one_or_none() is None

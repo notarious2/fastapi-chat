@@ -52,7 +52,7 @@ async def validate_profile_image(uploaded_image: UploadFile) -> ProfileImage:
     data: bytes = await uploaded_image.read(MAX_PROFILE_IMAGE_BYTES + 1)
     if len(data) > MAX_PROFILE_IMAGE_BYTES:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"Profile image must not be larger than {MAX_PROFILE_IMAGE_BYTES // (1024 * 1024)} MB",
         )
 
@@ -62,7 +62,7 @@ async def validate_profile_image(uploaded_image: UploadFile) -> ProfileImage:
             width, height = image.size
             if width * height > MAX_PROFILE_IMAGE_PIXELS:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail="Profile image dimensions are too large",
                 )
             image.verify()
