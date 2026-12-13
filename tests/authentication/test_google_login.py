@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 import httpx
 import pytest
 from fastapi import status
@@ -140,3 +142,67 @@ async def test_google_login_is_refused_when_client_id_is_not_configured(
     assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
     assert google.requests == []
     assert await count_users(db_session) == 0
+
+
+async def test_google_sign_in_claims_account_registered_with_a_password(
+    db_session: AsyncSession, async_client: AsyncClient, google, bob_user: User
+):
+    """Someone registered bob's email with their own password before bob ever used Google sign-in."""
+    google(*google_profile(token__email=bob_user.email, user__email=bob_user.email))
+    squatter_cookies = (
+        await async_client.post("/login/", data={"username": bob_user.email, "password": "password"})
+    ).cookies
+    assert "access_token" in squatter_cookies
+
+    response = await async_client.post(URL, json={"access_token": "bobs-google-token"})
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json()["user_guid"] == str(bob_user.guid)
+    bob_cookies = response.cookies
+
+    # the squatter's password no longer works, and the account says how to sign in
+    response = await async_client.post("/login/", data={"username": bob_user.email, "password": "password"})
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.json() == {"detail": "This account signs in with Google"}
+
+    # the squatter's existing session has ended: access token and refresh token are rejected
+    async_client.cookies.clear()
+    response = await async_client.get("/chats/direct/", cookies={"access_token": squatter_cookies["access_token"]})
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json() == {"detail": "Session has ended"}
+    response = await async_client.post("/refresh/", cookies={"refresh_token": squatter_cookies["refresh_token"]})
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    # bob's Google session works, including refreshing it
+    response = await async_client.get("/chats/direct/", cookies={"access_token": bob_cookies["access_token"]})
+    assert response.status_code == status.HTTP_200_OK
+    response = await async_client.post("/refresh/", cookies={"refresh_token": bob_cookies["refresh_token"]})
+    assert response.status_code == status.HTTP_200_OK
+
+
+async def test_later_google_sign_ins_keep_existing_sessions(
+    db_session: AsyncSession, async_client: AsyncClient, google, bob_user: User
+):
+    google(*google_profile(token__email=bob_user.email, user__email=bob_user.email))
+    first_session = (await async_client.post(URL, json={"access_token": "first"})).cookies
+
+    response = await async_client.post(URL, json={"access_token": "second"})
+    assert response.status_code == status.HTTP_200_OK
+
+    async_client.cookies.clear()
+    response = await async_client.get("/chats/direct/", cookies={"access_token": first_session["access_token"]})
+    assert response.status_code == status.HTTP_200_OK
+
+
+async def test_tokens_issued_before_session_versions_still_work(async_client: AsyncClient, bob_user: User):
+    """Tokens without a "ver" claim (issued before this change) belong to session version 0."""
+    from jose import jwt
+
+    legacy_token = jwt.encode(
+        {"exp": datetime.utcnow() + timedelta(minutes=5), "sub": bob_user.email},
+        settings.JWT_ACCESS_SECRET_KEY,
+        settings.ENCRYPTION_ALGORITHM,
+    )
+
+    response = await async_client.get("/chats/direct/", cookies={"access_token": legacy_token})
+
+    assert response.status_code == status.HTTP_200_OK

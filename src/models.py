@@ -3,7 +3,19 @@ import uuid
 from datetime import datetime
 from typing import Any, List
 
-from sqlalchemy import Boolean, Column, DateTime, Enum, ForeignKey, Index, String, Table, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -38,6 +50,10 @@ class User(BaseModel):
     user_image: Mapped[str] = mapped_column(String(1048), nullable=True)
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)  # redefine is_deleted column for index
+    # True once the account has been claimed by Google sign-in: from then on it signs in with Google only
+    google_linked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # tokens carry the version they were issued for; incrementing it ends every existing session of the user
+    session_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     chats: Mapped[List["Chat"]] = relationship(secondary=chat_participant, back_populates="users")
     messages: Mapped[List["Message"]] = relationship(back_populates="user")

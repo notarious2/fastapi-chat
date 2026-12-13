@@ -51,6 +51,10 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # tokens issued before the user's sessions were ended (e.g. the account was claimed by Google sign-in)
+    if payload.get("ver", 0) != user.session_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
+
     return user
 
 

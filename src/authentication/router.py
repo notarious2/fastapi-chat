@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.authentication.schemas import GoogleLoginSchema, UserLoginResponseSchema
 from src.authentication.services import (
     authenticate_user,
+    claim_account_for_google,
     create_user_from_google_credentials,
     get_user_by_email,
     get_user_by_login_identifier,
@@ -61,11 +62,16 @@ async def login_with_google(
         user: User = await create_user_from_google_credentials(db_session, **user_info)
 
     else:
+        if not user.google_linked:
+            # Google just proved who owns this email. The account was created with a password by someone who
+            # may not own the email (registration does not verify emails), so it is claimed: the password is
+            # disabled and every existing session ends. From now on the account signs in with Google only.
+            await claim_account_for_google(db_session, user=user)
         # update last login for existing user
         background_tasks.add_task(update_user_last_login, db_session, user=user)
 
-    access_token: str = create_access_token(email)
-    refresh_token: str = create_refresh_token(email)
+    access_token: str = create_access_token(email, session_version=user.session_version)
+    refresh_token: str = create_refresh_token(email, session_version=user.session_version)
 
     # Send access and refresh tokens in HTTP only cookies
     response.set_cookie(key="access_token", value=access_token, httponly=True, samesite="none", secure=True)
@@ -95,11 +101,14 @@ async def login(
     )
 
     if not user:
+        existing_user: User | None = await get_user_by_login_identifier(db_session, login_identifier=login_identifier)
+        if existing_user and existing_user.google_linked:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This account signs in with Google")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Incorrect email/username or password")
 
     # create token based on login identifier instead of static username/email
-    access_token: str = create_access_token(login_identifier)
-    refresh_token: str = create_refresh_token(login_identifier)
+    access_token: str = create_access_token(login_identifier, session_version=user.session_version)
+    refresh_token: str = create_refresh_token(login_identifier, session_version=user.session_version)
 
     response.set_cookie(key="access_token", value=access_token, httponly=True, samesite="none", secure=True)
     response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, samesite="none", secure=True)
@@ -153,8 +162,13 @@ async def get_new_access_token_from_refresh_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if payload.get("ver", 0) != user.session_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session has ended")
+
     new_access_token = create_access_token(
-        login_identifier, expires_delta=timedelta(minutes=settings.NEW_ACCESS_TOKEN_EXPIRE_MINUTES)
+        login_identifier,
+        expires_delta=timedelta(minutes=settings.NEW_ACCESS_TOKEN_EXPIRE_MINUTES),
+        session_version=user.session_version,
     )
 
     response.set_cookie(key="access_token", value=new_access_token, httponly=True, samesite="none", secure=True)

@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import secrets
-import string
 
 from fastapi import status
 from httpx import AsyncClient, Response
@@ -53,11 +52,21 @@ async def get_user_by_email(db_session: AsyncSession, *, email: str) -> User | N
     return user
 
 
+def get_unusable_password_hash() -> str:
+    """Hash of a random password nobody knows: password login is impossible, the hash format stays valid."""
+    return get_hashed_password(secrets.token_urlsafe(32))
+
+
+async def claim_account_for_google(db_session: AsyncSession, *, user: User) -> None:
+    """Disables the password of an account claimed by Google sign-in and ends all of its sessions."""
+    user.password = get_unusable_password_hash()
+    user.google_linked = True
+    user.session_version += 1
+    await db_session.commit()
+
+
 async def create_user_from_google_credentials(db_session: AsyncSession, **kwargs) -> User:
-    # generate random password for google user and hash it
-    alphabet = string.ascii_letters + string.digits + string.punctuation
-    password = "".join(secrets.choice(alphabet) for _ in range(20))
-    hashed_password = get_hashed_password(password)
+    hashed_password = get_unusable_password_hash()
 
     # emails are stored in lower case, like at registration (lookups use the lower case form)
     email: str = kwargs["email"].lower()
@@ -68,6 +77,7 @@ async def create_user_from_google_credentials(db_session: AsyncSession, **kwargs
         last_name=kwargs.get("family_name") or "",
         user_image=kwargs.get("picture"),
         password=hashed_password,
+        google_linked=True,
     )
     db_session.add(user)
     await db_session.commit()
